@@ -10,6 +10,9 @@ use crate::{Colour, Load, colour_at, position};
 ///
 /// Each update can wear a device, so this is a safety rule. Call [`Fade::update`] this often to
 /// see every update as soon as it's due.
+///
+/// The limit is for one [`Fade`]. A second one, or a restart, sends its first update at once. So
+/// the code that sends must keep its own limit for each device.
 pub const UPDATE_GAP: Duration = Duration::from_millis(200);
 
 /// How long the fade from idle to full takes. A smaller change takes less, in proportion.

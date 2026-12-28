@@ -1,10 +1,13 @@
 //! Reads how hard the PC is working.
 //!
 //! This module owns every platform difference in reading load. `sysinfo` covers the CPU and memory
-//! on both systems, and `nvml-wrapper` finds NVIDIA's library by the name it has on each.
+//! on both systems. `nvml-wrapper` loads NVIDIA's library by its name on Linux, and by its full
+//! path on Windows.
 
 use std::{
+    ffi::OsString,
     io::{self, Write},
+    path::PathBuf,
     rc::Rc,
     thread,
     time::Duration,
@@ -55,6 +58,8 @@ impl Pc for System {
 /// Reads the loads, one set at a time.
 pub(crate) struct Meter<P> {
     pc: P,
+    /// Whether a failure to read the PC has been reported.
+    told: bool,
     gpus: Gpus,
 }
 
@@ -79,15 +84,31 @@ impl<P: Pc> Meter<P> {
             bail!("The CPU and memory couldn't be read. Check that this program is allowed to.");
         }
         pc.wait(MINIMUM_CPU_UPDATE_INTERVAL);
-        Ok(Self { pc, gpus })
+        Ok(Self {
+            pc,
+            told: false,
+            gpus,
+        })
     }
 
     /// Reads each load. The CPU's covers the time since the last call, so leave at least
     /// [`MINIMUM_CPU_UPDATE_INTERVAL`] between calls.
     pub(crate) fn read(&mut self) -> Load {
+        self.read_and_tell(warn)
+    }
+
+    /// Reads each load, and calls `tell` with each problem the first time it happens.
+    fn read_and_tell(&mut self, mut tell: impl FnMut(&str)) -> Load {
         self.pc.refresh();
-        let (cpu, memory) = self.pc.loads().unwrap_or_default();
-        let gpu = self.gpus.read(warn);
+        let loads = self.pc.loads();
+        if loads.is_none() && !std::mem::replace(&mut self.told, true) {
+            tell(
+                "The CPU and memory couldn't be read, so they count as 0%. Check that this \
+                 program is allowed to read them, then start this again.",
+            );
+        }
+        let (cpu, memory) = loads.unwrap_or_default();
+        let gpu = self.gpus.read(&mut tell);
         Load { cpu, gpu, memory }
     }
 }
@@ -154,7 +175,12 @@ fn none_left(error: &Error) -> String {
 
 /// Finds NVIDIA's GPUs, through the library that comes with the driver.
 fn nvidia() -> Result<Vec<Gpu>> {
-    let nvml = Rc::new(Nvml::init()?);
+    let nvml = Rc::new(if cfg!(windows) {
+        let path = windows_library(std::env::var_os("SystemRoot"))?;
+        Nvml::builder().lib_path(path.as_os_str()).init()?
+    } else {
+        Nvml::init()?
+    });
     let count = nvml.device_count()?.min(MOST_GPUS);
     if count == 0 {
         bail!("NVIDIA's driver found no GPUs");
@@ -166,19 +192,32 @@ fn nvidia() -> Result<Vec<Gpu>> {
     Ok((0..count).map(gpu).collect())
 }
 
+/// The full path of NVIDIA's library on Windows, where `system_root` is Windows' own folder.
+///
+/// Given only a name, Windows also looks in the program's folder, the current folder, and `PATH`,
+/// where anyone could have put one. So this never falls back to the name.
+fn windows_library(system_root: Option<OsString>) -> Result<PathBuf> {
+    let root = PathBuf::from(system_root.unwrap_or_default());
+    if !root.is_absolute() {
+        bail!("SystemRoot doesn't give the full path of Windows' folder");
+    }
+    Ok(root.join("System32").join("nvml.dll"))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{path::Path, time::Duration};
 
     use anyhow::{Result, anyhow};
 
-    use super::{Gpu, Gpus, Meter, Pc};
+    use super::{Gpu, Gpus, Meter, Pc, windows_library};
 
     /// Acts as `sysinfo` does: the first reading is false, and so is one that comes too soon.
     #[derive(Default)]
     struct FakePc {
         waited: Option<Duration>,
         cpu: f32,
+        broken: bool,
     }
 
     impl Pc for FakePc {
@@ -191,7 +230,7 @@ mod tests {
             self.waited = self.waited.map(|waited| waited.saturating_add(time));
         }
         fn loads(&self) -> Option<(f32, f32)> {
-            Some((self.cpu, 40.0))
+            (!self.broken).then_some((self.cpu, 40.0))
         }
     }
 
@@ -224,6 +263,38 @@ mod tests {
     fn the_false_first_cpu_reading_is_never_returned() {
         let mut meter = Meter::new(FakePc::default(), Gpus(Vec::new())).unwrap();
         assert_eq!(meter.read().cpu, 7.0);
+    }
+
+    #[test]
+    fn a_pc_that_stops_reading_is_reported_once_and_counts_as_0() {
+        let mut meter = Meter::new(FakePc::default(), Gpus(Vec::new())).unwrap();
+        let mut told = Vec::new();
+        // It breaks, works again, and breaks again.
+        let loads = [false, true, true, false, true].map(|broken| {
+            meter.pc.broken = broken;
+            let load = meter.read_and_tell(|problem| told.push(problem.to_owned()));
+            load.memory
+        });
+        assert_eq!(loads, [40.0, 0.0, 0.0, 40.0, 0.0]);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("The CPU and memory couldn't be read"));
+    }
+
+    #[test]
+    fn windows_loads_nvidias_library_only_from_its_own_folder() {
+        let root = Path::new(if cfg!(windows) {
+            r"C:\Windows"
+        } else {
+            "/Windows"
+        });
+        let path = windows_library(Some(root.into())).unwrap();
+        assert_eq!(path, root.join("System32").join("nvml.dll"));
+        assert!(path.is_absolute());
+        // Without the whole path, it's an error and never the bare name.
+        for wrong in [None, Some(""), Some("Windows"), Some("C:Windows")] {
+            let error = windows_library(wrong.map(Into::into)).unwrap_err();
+            assert!(error.to_string().contains("SystemRoot"), "{wrong:?}");
+        }
     }
 
     #[test]
