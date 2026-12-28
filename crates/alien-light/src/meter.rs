@@ -5,11 +5,13 @@
 
 use std::{
     io::{self, Write},
+    rc::Rc,
     thread,
+    time::Duration,
 };
 
 use alien_light::Load;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, bail};
 use nvml_wrapper::Nvml;
 use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, System};
 
@@ -18,154 +20,244 @@ use crate::untrusted::clean;
 /// The most GPUs to read, in case the driver reports a count that can't be right.
 const MOST_GPUS: u32 = 64;
 
-/// Reads the loads, one set at a time.
-pub(crate) struct Meter {
-    system: System,
-    gpu: Gpu,
+/// Reads the CPU and memory. The tests stand in for it.
+pub(crate) trait Pc {
+    /// Takes a new reading.
+    fn refresh(&mut self);
+    /// Waits between two readings.
+    fn wait(&mut self, time: Duration);
+    /// The CPU and memory loads in the last reading, or `None` if they couldn't be read.
+    fn loads(&self) -> Option<(f32, f32)>;
 }
 
-impl Meter {
-    /// Starts measuring, which takes about a fifth of a second.
-    ///
+impl Pc for System {
+    /// Reads the CPU and memory, and nothing else that `sysinfo` offers.
+    fn refresh(&mut self) {
+        self.refresh_cpu_usage();
+        self.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+    }
+
+    fn wait(&mut self, time: Duration) {
+        thread::sleep(time);
+    }
+
+    fn loads(&self) -> Option<(f32, f32)> {
+        let total = self.total_memory();
+        if self.cpus().is_empty() || total == 0 {
+            return None;
+        }
+        // Not `used_memory`, which overflows on Linux if more is available than the total.
+        let used = total.saturating_sub(self.available_memory());
+        Some((self.global_cpu_usage(), used as f32 / total as f32 * 100.0))
+    }
+}
+
+/// Reads the loads, one set at a time.
+pub(crate) struct Meter<P> {
+    pc: P,
+    gpus: Gpus,
+}
+
+impl Meter<System> {
+    /// Starts measuring this PC, which takes about a fifth of a second.
+    pub(crate) fn start() -> Result<Self> {
+        // Loading NVIDIA's library is slow, so do it before the CPU's first reading.
+        let gpus = Gpus::new(nvidia(), warn);
+        let pc = System::new().context("The CPU and memory couldn't be read.")?;
+        Self::new(pc, gpus)
+    }
+}
+
+impl<P: Pc> Meter<P> {
     /// CPU load is the share of time spent working since the reading before. The very first
     /// reading has none before it, so `sysinfo` gives a false one: the average since the PC
     /// started on Linux, and 100% on Windows. This takes that reading, and waits as long as
     /// `sysinfo` asks before the next, so [`Meter::read`] never returns it.
-    pub(crate) fn start() -> Result<Self> {
-        let mut system = System::new().context("The CPU and memory couldn't be read.")?;
-        refresh(&mut system);
-        if system.cpus().is_empty() || system.total_memory() == 0 {
+    fn new(mut pc: P, gpus: Gpus) -> Result<Self> {
+        pc.refresh();
+        if pc.loads().is_none() {
             bail!("The CPU and memory couldn't be read. Check that this program is allowed to.");
         }
-        thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
-        let gpu = Gpu::new(nvidia());
-        Ok(Self { system, gpu })
+        pc.wait(MINIMUM_CPU_UPDATE_INTERVAL);
+        Ok(Self { pc, gpus })
     }
 
     /// Reads each load. The CPU's covers the time since the last call, so leave at least
     /// [`MINIMUM_CPU_UPDATE_INTERVAL`] between calls.
     pub(crate) fn read(&mut self) -> Load {
-        refresh(&mut self.system);
-        let total = self.system.total_memory();
-        // Not `used_memory`, which overflows on Linux if more is available than the total.
-        let used = total.saturating_sub(self.system.available_memory());
-        Load {
-            cpu: self.system.global_cpu_usage(),
-            gpu: self.gpu.read(|problem| {
-                // The loads still print if standard error is closed.
-                let _ = writeln!(io::stderr(), "{problem}");
-            }),
-            memory: used as f32 / total as f32 * 100.0,
-        }
+        self.pc.refresh();
+        let (cpu, memory) = self.pc.loads().unwrap_or_default();
+        let gpu = self.gpus.read(warn);
+        Load { cpu, gpu, memory }
     }
 }
 
-/// Reads the CPU and memory, and nothing else that `sysinfo` offers.
-fn refresh(system: &mut System) {
-    system.refresh_cpu_usage();
-    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+/// Says what went wrong. The loads still print if standard error is closed.
+fn warn(problem: &str) {
+    let _ = writeln!(io::stderr(), "{problem}");
 }
 
-/// A source of GPU load that's dropped for good the first time it fails.
-struct Gpu {
-    source: Option<Box<dyn FnMut() -> Result<f32>>>,
-}
+/// Reads one GPU's load, as a percentage.
+type Gpu = Box<dyn FnMut() -> Result<u32>>;
 
-impl Gpu {
-    fn new(source: impl FnMut() -> Result<f32> + 'static) -> Self {
-        Self {
-            source: Some(Box::new(source)),
-        }
-    }
+/// The GPUs that can still be read. One that fails is reported once, and dropped for good.
+struct Gpus(Vec<Gpu>);
 
-    /// Reads the load. If that fails, calls `tell` with what happened, and never tries again.
-    fn read(&mut self, tell: impl FnOnce(&str)) -> Option<f32> {
-        match self.source.as_mut()?() {
-            Ok(load) => Some(load),
-            Err(error) => {
-                self.source = None;
-                tell(&format!(
-                    "The GPU's load couldn't be read, so the CPU and memory set the colour. Alien \
-                     Light reads only NVIDIA GPUs. If you have one, check its driver, then start \
-                     this again. The reason given: {}",
-                    clean(&error.to_string())
-                ));
-                None
-            }
-        }
-    }
-}
-
-/// Reads NVIDIA's GPUs. The first call loads the driver's library, which is slow, and keeps it.
-fn nvidia() -> impl FnMut() -> Result<f32> {
-    let mut loaded = None;
-    move || {
-        let nvml = match &loaded {
-            Some(nvml) => nvml,
-            None => loaded.insert(Nvml::init()?),
-        };
-        let count = nvml.device_count()?.min(MOST_GPUS);
-        highest((0..count).map(|index| {
-            let rates = nvml.device_by_index(index)?.utilization_rates()?;
-            Ok(rates.gpu)
+impl Gpus {
+    fn new(found: Result<Vec<Gpu>>, tell: impl FnOnce(&str)) -> Self {
+        Self(found.unwrap_or_else(|error| {
+            tell(&none_left(&error));
+            Vec::new()
         }))
     }
+
+    /// The highest load, or `None` when no GPU is left. Calls `tell` with each problem.
+    fn read(&mut self, mut tell: impl FnMut(&str)) -> Option<f32> {
+        let mut highest = None;
+        let mut failures = Vec::new();
+        self.0.retain_mut(|gpu| match gpu() {
+            Ok(load) => {
+                highest = highest.max(Some(load));
+                true
+            }
+            Err(error) => {
+                failures.push(error);
+                false
+            }
+        });
+        if self.0.is_empty() {
+            // One message covers every GPU that failed just now.
+            if let Some(error) = failures.last() {
+                tell(&none_left(error));
+            }
+        } else {
+            for error in &failures {
+                tell(&format!(
+                    "One GPU's load couldn't be read, so its load no longer counts. The other \
+                     GPUs still do. Check its driver, then start this again. The reason given: {}",
+                    clean(&error.to_string())
+                ));
+            }
+        }
+        highest.map(|load| load.min(100) as f32)
+    }
 }
 
-/// The highest of the GPUs' loads, as a percentage. A GPU that can't be read is left out, unless
-/// none can.
-fn highest(loads: impl Iterator<Item = Result<u32>>) -> Result<f32> {
-    let mut highest = None;
-    let mut failure = None;
-    for load in loads {
-        match load {
-            Ok(load) => highest = highest.max(Some(load)),
-            Err(error) => failure = Some(error),
-        }
+fn none_left(error: &Error) -> String {
+    format!(
+        "The GPU's load couldn't be read, so the CPU and memory set the colour. Alien Light reads \
+         only NVIDIA GPUs. If you have one, check its driver, then start this again. The reason \
+         given: {}",
+        clean(&error.to_string())
+    )
+}
+
+/// Finds NVIDIA's GPUs, through the library that comes with the driver.
+fn nvidia() -> Result<Vec<Gpu>> {
+    let nvml = Rc::new(Nvml::init()?);
+    let count = nvml.device_count()?.min(MOST_GPUS);
+    if count == 0 {
+        bail!("NVIDIA's driver found no GPUs");
     }
-    match (highest, failure) {
-        (Some(load), _) => Ok(load.min(100) as f32),
-        (None, Some(error)) => Err(error),
-        (None, None) => bail!("NVIDIA's driver found no GPUs"),
-    }
+    let gpu = |index| -> Gpu {
+        let nvml = Rc::clone(&nvml);
+        Box::new(move || Ok(nvml.device_by_index(index)?.utilization_rates()?.gpu))
+    };
+    Ok((0..count).map(gpu).collect())
 }
 
 #[cfg(test)]
 mod tests {
-    use anyhow::anyhow;
+    use std::time::Duration;
 
-    use super::{Gpu, highest};
+    use anyhow::{Result, anyhow};
 
-    #[test]
-    fn a_gpu_that_fails_is_reported_once_and_left_alone() {
-        let mut calls = 0;
-        let mut gpu = Gpu::new(move || {
-            calls += 1;
-            match calls {
-                1 => Ok(40.0),
-                2 => Err(anyhow!("fell off\u{1b} the bus")),
-                _ => panic!("read again after it failed"),
-            }
-        });
+    use super::{Gpu, Gpus, Meter, Pc};
+
+    /// Acts as `sysinfo` does: the first reading is false, and so is one that comes too soon.
+    #[derive(Default)]
+    struct FakePc {
+        waited: Option<Duration>,
+        cpu: f32,
+    }
+
+    impl Pc for FakePc {
+        fn refresh(&mut self) {
+            let enough = self.waited >= Some(Duration::from_millis(200));
+            self.cpu = if enough { 7.0 } else { 100.0 };
+            self.waited = Some(Duration::ZERO);
+        }
+        fn wait(&mut self, time: Duration) {
+            self.waited = self.waited.map(|waited| waited.saturating_add(time));
+        }
+        fn loads(&self) -> Option<(f32, f32)> {
+            Some((self.cpu, 40.0))
+        }
+    }
+
+    /// A GPU that gives each of `loads` in turn, fails, and must not be read again.
+    fn gpu(loads: &'static [u32]) -> Gpu {
+        let mut turns = loads
+            .iter()
+            .map(|load| Ok(*load))
+            .chain([Err("lost\u{1b}")]);
+        Box::new(move || {
+            let turn = turns.next().expect("a failed GPU shouldn't be read again");
+            turn.map_err(|reason| anyhow!(reason))
+        })
+    }
+
+    /// Reads the GPUs three times. Returns the loads, and the start of each problem reported.
+    fn read(found: Result<Vec<Gpu>>) -> ([Option<f32>; 3], Vec<String>) {
         let mut told = Vec::new();
-        let loads = [(); 4].map(|()| gpu.read(|problem| told.push(problem.to_owned())));
-        assert_eq!(loads, [Some(40.0), None, None, None]);
-        let [problem] = &told[..] else {
-            panic!("{told:?}")
+        let mut tell = |problem: &str| {
+            let (start, reason) = problem.split_once(" load couldn't be read").unwrap();
+            assert!(reason.ends_with("lost\u{fffd}"), "{reason:?}");
+            told.push(start.to_owned());
         };
-        assert!(problem.starts_with("The GPU's load couldn't be read"));
-        assert!(problem.ends_with("fell off\u{fffd} the bus"), "{problem}");
+        let mut gpus = Gpus::new(found, &mut tell);
+        let loads = [(); 3].map(|()| gpus.read(&mut tell));
+        (loads, told)
     }
 
     #[test]
-    fn the_busiest_gpu_that_can_be_read_counts() {
-        let failed = || Err(anyhow!("not supported"));
-        let read = |loads: Vec<_>| highest(loads.into_iter()).map_err(|error| error.to_string());
-        assert_eq!(read(vec![Ok(3), Ok(70), Ok(20)]), Ok(70.0));
-        assert_eq!(read(vec![Ok(0), failed()]), Ok(0.0));
-        assert_eq!(read(vec![Ok(u32::MAX)]), Ok(100.0));
-        assert_eq!(read(vec![failed()]), Err("not supported".to_owned()));
-        let none = "NVIDIA's driver found no GPUs";
-        assert_eq!(read(Vec::new()), Err(none.to_owned()));
+    fn the_false_first_cpu_reading_is_never_returned() {
+        let mut meter = Meter::new(FakePc::default(), Gpus(Vec::new())).unwrap();
+        assert_eq!(meter.read().cpu, 7.0);
+    }
+
+    #[test]
+    fn the_busiest_gpu_sets_the_load() {
+        let (loads, told) = read(Ok(vec![gpu(&[3, 9, 0]), gpu(&[70, 8, u32::MAX])]));
+        assert_eq!(loads, [Some(70.0), Some(9.0), Some(100.0)]);
+        assert!(told.is_empty(), "{told:?}");
+    }
+
+    #[test]
+    fn each_gpu_that_fails_is_reported_once_and_left_out() {
+        let (one, last) = ("One GPU's", "The GPU's");
+        // The busy one fails while the idle one still answers, whichever comes first.
+        let left = [Some(90.0), Some(1.0), Some(1.0)];
+        assert_eq!(
+            read(Ok(vec![gpu(&[90]), gpu(&[1; 3])])),
+            (left, vec![one.into()])
+        );
+        assert_eq!(
+            read(Ok(vec![gpu(&[1; 3]), gpu(&[90])])),
+            (left, vec![one.into()])
+        );
+        // One after the other, then both at once.
+        let (loads, told) = read(Ok(vec![gpu(&[]), gpu(&[5])]));
+        assert_eq!(
+            (loads, told),
+            ([Some(5.0), None, None], vec![one.into(), last.into()])
+        );
+        let (loads, told) = read(Ok(vec![gpu(&[5]), gpu(&[5])]));
+        assert_eq!((loads, told), ([Some(5.0), None, None], vec![last.into()]));
+        // No driver from the start.
+        assert_eq!(
+            read(Err(anyhow!("lost\u{1b}"))),
+            ([None; 3], vec![last.into()])
+        );
     }
 }

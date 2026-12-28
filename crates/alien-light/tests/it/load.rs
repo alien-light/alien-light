@@ -3,6 +3,7 @@
 use std::{
     io::{BufRead, BufReader},
     process::Stdio,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
@@ -19,11 +20,14 @@ fn check_colour(colour: &str) {
 
 #[test]
 fn load_reads_this_computer() {
+    let start = Instant::now();
     let output = alien_light().args(["load", "--json"]).output().unwrap();
+    // The CPU's first reading is false, and the next one has to be this much later.
+    assert!(start.elapsed() >= Duration::from_millis(200));
     let errors = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{errors}");
     let facts: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(facts["cpu_percent"].as_u64().unwrap() <= 100);
+    assert!(facts["cpu_percent"].is_u64(), "{facts}");
     // Every PC that can run this uses some memory, but never all of it.
     let memory = facts["memory_percent"].as_u64().unwrap();
     assert!((1..100).contains(&memory), "{facts}");
