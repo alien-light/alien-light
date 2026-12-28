@@ -9,7 +9,7 @@ This file holds the facts every change needs. It doesn't say how to plan or carr
 - **[roadmap.yaml](roadmap.yaml):** what's done, planned, and dropped. Only the maintainer changes an item's `when`.
 - **[REVIEW.md](REVIEW.md):** what a review flags.
 - **[DESIGN.md](DESIGN.md):** how things look and read.
-- **`crates/alien-light/`:** (planned) the engine as a library, with a thin program over it.
+- **`crates/alien-light/`:** the engine as a library, which turns hardware load into one colour. It only does sums, with no I/O. A thin program over it is planned.
 - **`crates/alien-light-openrgb/`:** (planned) the client that talks to OpenRGB. It depends on nothing else here.
 - **`assets/logo/`:** (planned) the logo. Edit the source files there, and never the ones under `export/`.
 
@@ -26,8 +26,6 @@ Run every check through the `justfile`'s recipes, never Cargo directly, so it ru
 - **`just verify`:** every check a change must pass, which are formatting, `cargo audit`, `cargo deny`, Clippy, and the tests.
 - **`just format`:** formats the code.
 - **`just install-tools`:** installs the tools the checks need, apart from `just` itself.
-
-There's no crate yet, so `just verify` can't pass and CI doesn't run it. The change that adds the first crate adds `Cargo.lock` and that CI workflow too, and removes this paragraph.
 
 ## Rust
 

@@ -1,0 +1,58 @@
+name: Checks
+
+# Runs `just verify` on each system Alien Light supports. Both checks are to be required on main,
+# so never skip this workflow or its job by path or condition: a required check that doesn't
+# report blocks the merge.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+env:
+  # No one attaches a debugger to a CI test, and debug info makes the cache much bigger.
+  CARGO_PROFILE_TEST_DEBUG: 0
+  # One run reports every failing test, not only the first.
+  NEXTEST_PROFILE: ci
+
+defaults:
+  run:
+    # On Windows, this puts Git's bash ahead of WSL's on PATH, so the justfile's `bash.exe` is Git's.
+    shell: bash
+
+jobs:
+  verify:
+    # A branch rule requires these names, so change both together.
+    name: Verify (${{ matrix.os }})
+    strategy:
+      # Let each system finish, so both always report.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain that rust-toolchain.toml pins
+        run: rustup toolchain install
+
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: just@1.59.0
+
+      # Also keeps the tools that the next step builds, which takes minutes without a cache. The
+      # justfile names their versions, so a change to it saves a new cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ hashFiles('justfile') }}
+
+      - name: Install the check tools
+        run: just install-tools
+
+      - name: Run every check
+        run: just verify

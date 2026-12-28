@@ -1,0 +1,12 @@
+[package]
+name = "alien-light"
+version = "0.0.0"
+description = "The Alien Light engine, which works out the colour the lights show"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
