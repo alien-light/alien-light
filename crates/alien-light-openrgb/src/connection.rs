@@ -11,12 +11,21 @@ use crate::{
 
 const MAGIC: [u8; 4] = *b"ORGB";
 const PROTOCOL_VERSION: u32 = 6;
+const HEADER_SIZE: u32 = 16;
 const NAME: &[u8] = b"Alien Light\0";
 
-/// The largest payload OpenRGB allows, in bytes.
-const MAX_PAYLOAD: u32 = 8 * 1024 * 1024;
-/// More devices than any PC has. It limits how long a false list can keep the client busy.
+/// The most bytes OpenRGB can send in one listing, counting headers and skipped messages.
+///
+/// It's also the most OpenRGB allows in one message, so no message needs a limit of its own. A
+/// device takes a few kilobytes, so this fits hundreds of them. It leaves room for the messages
+/// OpenRGB sends unasked, such as 4 bytes for each LED whenever an effect changes the colours.
+/// What the client keeps is at most a few times what it reads, so this limits that too.
+const MAX_LISTING: u32 = 8 * 1024 * 1024;
+/// More devices than any PC has.
 const MAX_DEVICES: u32 = 1024;
+/// How many times the limit for one reply a whole listing can take. OpenRGB answers from memory,
+/// so only a false or stuck one needs longer.
+const MAX_WAITS: u32 = 10;
 
 /// The only messages this client can send.
 #[derive(Clone, Copy)]
@@ -41,6 +50,9 @@ struct Message {
 pub(crate) struct Connection {
     stream: TcpStream,
     timeout: Duration,
+    opened: Instant,
+    /// How many more bytes OpenRGB can send.
+    allowance: u32,
 }
 
 impl Connection {
@@ -48,6 +60,7 @@ impl Connection {
     pub(crate) fn open(port: u16, timeout: Duration) -> Result<Self, Error> {
         // `connect_timeout` and `set_write_timeout` reject zero.
         let timeout = timeout.max(Duration::from_millis(1));
+        let opened = Instant::now();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let stream = TcpStream::connect_timeout(&address, timeout).map_err(|source| {
             if is_timeout(&source) {
@@ -57,7 +70,12 @@ impl Connection {
             }
         })?;
         stream.set_write_timeout(Some(timeout))?;
-        let mut connection = Self { stream, timeout };
+        let mut connection = Self {
+            stream,
+            timeout,
+            opened,
+            allowance: MAX_LISTING,
+        };
         connection.check_version()?;
         connection.send(Request::ClientName, 0, NAME)?;
         Ok(connection)
@@ -140,12 +158,16 @@ impl Connection {
         Ok(self.stream.write_all(&message)?)
     }
 
-    /// Starts the time limit for one reply.
-    fn replies(&self) -> Replies<'_> {
+    /// Starts the time limit for one reply, which ends early if the whole listing's does.
+    fn replies(&mut self) -> Replies<'_> {
+        let listing = self.timeout.saturating_mul(MAX_WAITS);
         Replies {
             stream: &self.stream,
             started: Instant::now(),
-            timeout: self.timeout,
+            timeout: self
+                .timeout
+                .min(listing.saturating_sub(self.opened.elapsed())),
+            allowance: &mut self.allowance,
         }
     }
 }
@@ -155,6 +177,7 @@ struct Replies<'a> {
     stream: &'a TcpStream,
     started: Instant,
     timeout: Duration,
+    allowance: &'a mut u32,
 }
 
 impl Read for Replies<'_> {
@@ -168,9 +191,9 @@ impl Read for Replies<'_> {
     }
 }
 
-fn read_message(stream: &mut impl Read) -> Result<Message, Error> {
-    let mut header = [0; 16];
-    stream.read_exact(&mut header)?;
+fn read_message(replies: &mut Replies<'_>) -> Result<Message, Error> {
+    let mut header = [0; HEADER_SIZE as usize];
+    replies.read_exact(&mut header)?;
     let mut fields = Fields::new(&header);
     if fields.bytes(MAGIC.len())? != MAGIC {
         return Err(Repr::Damaged("it isn't an OpenRGB message").into());
@@ -178,11 +201,13 @@ fn read_message(stream: &mut impl Read) -> Result<Message, Error> {
     let device = fields.u32()?;
     let kind = fields.u32()?;
     let size = fields.u32()?;
-    if size > MAX_PAYLOAD {
-        return Err(Repr::Damaged("it's too big").into());
-    }
+    // Take the whole message off the allowance before reading its payload.
+    *replies.allowance = replies
+        .allowance
+        .checked_sub(HEADER_SIZE.saturating_add(size))
+        .ok_or(Repr::Damaged("it's too big"))?;
     let mut payload = Vec::new();
-    read_payload(stream, size, &mut payload)?;
+    read_payload(replies, size, &mut payload)?;
     Ok(Message {
         device,
         kind,
@@ -201,12 +226,12 @@ fn read_payload(stream: &mut impl Read, size: u32, payload: &mut Vec<u8>) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PAYLOAD, read_payload};
+    use super::{MAX_LISTING, read_payload};
 
     #[test]
     fn a_claimed_huge_size_reserves_only_what_arrives() {
         let mut payload = Vec::new();
-        let result = read_payload(&mut [1, 2, 3].as_slice(), MAX_PAYLOAD, &mut payload);
+        let result = read_payload(&mut [1, 2, 3].as_slice(), MAX_LISTING, &mut payload);
         assert!(result.is_err());
         assert_eq!(payload, [1, 2, 3]);
         assert!(payload.capacity() < 1024, "{}", payload.capacity());

@@ -29,13 +29,14 @@ pub use error::{Error, ErrorKind};
 
 /// Lists the devices that OpenRGB has found on this computer, in the order it gives them.
 ///
-/// `timeout` limits how long it waits to connect, and then for each reply. A device that's
-/// removed while the list is read is left out.
+/// `timeout` limits how long it waits to connect, and then for each reply. The whole listing takes
+/// at most about 10 times as long. A device that's removed while the list is read is left out.
 ///
 /// # Errors
 ///
 /// Returns an error if OpenRGB isn't running at `port`, is older than 1.0, takes too long, closes
-/// the connection, or sends something that breaks its protocol. [`Error::kind`] says which.
+/// the connection, sends more than 8 MiB, or sends something that breaks its protocol.
+/// [`Error::kind`] says which.
 pub fn devices(port: u16, timeout: Duration) -> Result<Vec<Device>, Error> {
     let mut connection = Connection::open(port, timeout)?;
     let mut devices = Vec::new();

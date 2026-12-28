@@ -8,10 +8,14 @@ use std::{
 };
 
 use alien_light_openrgb::{Device, Error, ErrorKind, devices};
-use alien_light_openrgb_fake::{FakeServer, Fault, describe, message, sample_devices};
+use alien_light_openrgb_fake::{
+    self as fake, FakeServer, Fault, Zone, describe, message, sample_devices,
+};
 use proptest::prelude::*;
 
 use crate::PATIENT;
+
+const MIB: u32 = 1024 * 1024;
 
 #[track_caller]
 fn check(fault: Fault, expected: ErrorKind) {
@@ -28,6 +32,13 @@ fn read_details(details: &[u8]) -> Result<Vec<Device>, Error> {
     known.truncate(1);
     let server = FakeServer::start(known, Fault::Raw(1, answer));
     devices(server.port(), PATIENT)
+}
+
+/// Builds the header of a message that claims to have `size` bytes, without sending them.
+fn claim(kind: u32, size: u32) -> Vec<u8> {
+    let mut header = message(0, kind, &[]);
+    header[12..].copy_from_slice(&size.to_le_bytes());
+    header
 }
 
 /// Corrects the size that the details start with.
@@ -111,10 +122,7 @@ fn another_program_on_the_port_is_damaged() {
 
 #[test]
 fn a_size_or_count_that_is_too_big_is_damaged() {
-    // The header of a message that claims a byte more than OpenRGB's limit of 8 MiB.
-    let mut header = message(0, 0, &[]);
-    header[12..].copy_from_slice(&(8 * 1024 * 1024 + 1_u32).to_le_bytes());
-    check(Fault::Raw(0, header), ErrorKind::Damaged);
+    check(Fault::Raw(0, claim(0, 8 * MIB + 1)), ErrorKind::Damaged);
 
     let count = message(0, 0, &u32::MAX.to_le_bytes());
     let acknowledged = message(0, 10, &[0; 8]);
@@ -122,6 +130,43 @@ fn a_size_or_count_that_is_too_big_is_damaged() {
         Fault::Raw(0, [count, acknowledged].concat()),
         ErrorKind::Damaged,
     );
+}
+
+#[test]
+fn valid_replies_that_add_up_to_too_much_are_damaged() {
+    // Each reply is just over 1 MiB. The fake server builds one at a time, and the client reads
+    // past the map that fills it, so neither side holds much.
+    let big = fake::Device {
+        zones: vec![Zone {
+            matrix: Some((512, 512)),
+            ..Zone::default()
+        }],
+        ..fake::Device::default()
+    };
+    let list = |count| {
+        let server = FakeServer::start(vec![big.clone(); count], Fault::None);
+        devices(server.port(), PATIENT)
+    };
+    assert_eq!(list(7).unwrap().len(), 7);
+    assert_eq!(list(8).unwrap_err().kind(), ErrorKind::Damaged);
+}
+
+#[test]
+fn a_skipped_message_counts_towards_the_total() {
+    // Either message fits the limit of 8 MiB, but not both. The second never arrives, so the
+    // client can only be going by the size it claims.
+    let logged = message(0, 304, &[0; 64 * 1024]);
+    let answer = [logged, claim(304, 8 * MIB - 32 * 1024)].concat();
+    check(Fault::Raw(1, answer), ErrorKind::Damaged);
+}
+
+#[test]
+fn many_replies_that_are_each_in_time_can_still_take_too_long() {
+    // The replies take 2.5 seconds in all, and the client waits for 10 times its limit.
+    let known = vec![fake::Device::default(); 100];
+    let server = FakeServer::start(known, Fault::Slow(Duration::from_millis(25)));
+    let error = devices(server.port(), Duration::from_millis(100)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Timeout, "{error}");
 }
 
 #[test]

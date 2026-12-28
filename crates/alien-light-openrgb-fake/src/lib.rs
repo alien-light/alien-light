@@ -35,6 +35,8 @@ pub enum Fault {
     Vanished(u32),
     /// It never answers this message, or any after it.
     Silent(u32),
+    /// It waits this long before each answer.
+    Slow(Duration),
     /// It answers this message with these bytes, then closes its side of the connection.
     Raw(u32, Vec<u8>),
 }
@@ -119,6 +121,7 @@ fn serve(mut stream: TcpStream, devices: &[Device], fault: &Fault) {
                 answering = false;
                 continue;
             }
+            Fault::Slow(wait) => thread::sleep(*wait),
             Fault::Raw(raw, bytes) if *raw == kind => {
                 answering = false;
                 answer.clone_from(bytes);

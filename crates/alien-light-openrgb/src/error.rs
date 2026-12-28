@@ -17,7 +17,7 @@ pub enum ErrorKind {
     Timeout,
     /// The connection closed before the reply was complete.
     Disconnected,
-    /// A reply breaks OpenRGB's protocol.
+    /// A reply breaks OpenRGB's protocol, or the replies add up to too much.
     Damaged,
 }
 
