@@ -9,8 +9,8 @@ This file holds the facts every change needs. It doesn't say how to plan or carr
 - **[roadmap.yaml](roadmap.yaml):** what's done, planned, and dropped. Only the maintainer changes an item's `when`.
 - **[REVIEW.md](REVIEW.md):** what a review flags.
 - **[DESIGN.md](DESIGN.md):** how things look and read.
-- **`crates/alien-light/`:** the engine as a library, which turns hardware load into one colour and fades between colours. It only does sums, with no I/O. Beside it is the program, `alien-light`. `alien-light devices` lists the devices OpenRGB has found, `alien-light load` shows the load and its colour, and `alien-light run --dry-run` prints the updates that would be sent. `src/meter.rs` reads the load, and owns every platform difference in doing so.
-- **`crates/alien-light-openrgb/`:** the client that lists the devices OpenRGB has found. It only reads. It depends on nothing else here, apart from the fake server for its tests.
+- **`crates/alien-light/`:** the engine as a library, which turns hardware load into one colour and fades between colours. It only does sums, with no I/O. Beside it is the program, `alien-light`. `alien-light devices` lists the devices OpenRGB has found, `alien-light load` shows the load and its colour, `alien-light run --device <name>` makes the devices you name follow the load, and `alien-light run --dry-run` prints the updates that would be sent. `src/meter.rs` reads the load, and owns every platform difference in doing so.
+- **`crates/alien-light-openrgb/`:** the client that lists the devices OpenRGB has found, and sets their colours. It sends six messages, and only two change a device: one chooses its per-LED mode, and one sets its colours. It keeps changes to one device at least 200 ms apart. It depends on nothing else here, apart from the fake server for its tests.
 - **`crates/alien-light-openrgb-fake/`:** a fake OpenRGB server for tests. It fails a test that sends a message it doesn't allow.
 - **`assets/logo/`:** (planned) the logo. Edit the source files there, and never the ones under `export/`.
 
@@ -41,7 +41,7 @@ Alien Light runs on Linux and Windows. Don't call a shell from Rust code, don't 
 
 A wrong command can damage a device for good.
 
-- **Never send anything to real lights.** Test against a stand-in OpenRGB server. The maintainer runs the tests on real hardware.
+- **Never send anything to real lights.** Test against a fake OpenRGB server, and always pass its port, because `run --device` uses OpenRGB's real port by default. The maintainer runs the tests on real hardware.
 - **Treat what OpenRGB and every device report as untrusted input.** Each crate that reads it turns on the stricter lints in the conventions' security opinion.
 - **A driver talks only to the exact models it names.** It never probes for a device, and never writes to a device's saved memory or firmware.
 

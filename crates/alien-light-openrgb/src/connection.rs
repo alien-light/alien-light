@@ -67,7 +67,7 @@ pub(crate) struct Connection {
     timeout: Duration,
     /// When the limits on a whole listing, or on one change, last started again.
     renewed: Instant,
-    /// How many more bytes OpenRGB can send before then.
+    /// How many more bytes OpenRGB can send until they start again.
     allowance: u32,
     /// Whether the list of devices has changed since it was read.
     list_changed: bool,
