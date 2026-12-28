@@ -28,9 +28,10 @@ fn load_reads_this_computer() {
     assert!(output.status.success(), "{errors}");
     let facts: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(facts["cpu_percent"].is_u64(), "{facts}");
-    // Every PC that can run this uses some memory, but never all of it.
+    // Every PC that can run this uses more than half a percent, so 0 is wrong. Nearly full
+    // rounds up to 100.
     let memory = facts["memory_percent"].as_u64().unwrap();
-    assert!((1..100).contains(&memory), "{facts}");
+    assert!((1..=100).contains(&memory), "{facts}");
     check_colour(facts["colour"].as_str().unwrap());
     // A missing GPU is explained once. One that's there isn't mentioned.
     let explained = errors.matches("The GPU's load couldn't be read").count();

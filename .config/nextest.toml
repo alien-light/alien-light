@@ -1,3 +1,8 @@
+# Stop a test that hangs, after two periods of 30 seconds. The slowest takes about 5 seconds, so
+# that leaves plenty of room for a slow Windows runner. The ci profile inherits this.
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 2 }
+
 # For CI to choose with NEXTEST_PROFILE=ci, so one run reports every failure instead of stopping at the first.
 [profile.ci]
 fail-fast = false
