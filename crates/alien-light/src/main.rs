@@ -12,6 +12,8 @@
 )]
 
 mod devices;
+mod load;
+mod meter;
 mod untrusted;
 
 use std::io::{self, Write};
@@ -30,9 +32,24 @@ fn main() -> Result<()> {
                 .context("--port should have a default")?;
             devices::list(*port, arguments.get_flag("json"))?
         }
+        Some(("load", arguments)) => load::once(arguments.get_flag("json"))?,
+        Some(("run", arguments)) => {
+            if !arguments.get_flag("dry-run") {
+                bail!(
+                    "Changing your devices isn't built yet, so nothing has changed. Add --dry-run \
+                     to see the colours that would be sent."
+                );
+            }
+            return printed(load::dry_run(io::stdout().lock())?);
+        }
         _ => bail!("this command isn't built yet"),
     };
-    print(&output)
+    let mut stdout = io::stdout().lock();
+    printed(
+        stdout
+            .write_all(output.as_bytes())
+            .and_then(|()| stdout.flush()),
+    )
 }
 
 fn cli() -> Command {
@@ -48,22 +65,28 @@ fn cli() -> Command {
         .help("Print JSON, for a script or an agent");
     let devices = Command::new("devices")
         .about("List the devices OpenRGB has found, without changing them")
-        .args([port, json]);
+        .args([port, json.clone()]);
+    let load = Command::new("load")
+        .about("Show how hard the PC is working, and the colour that gives")
+        .arg(json);
+    let dry_run = Arg::new("dry-run")
+        .long("dry-run")
+        .action(ArgAction::SetTrue)
+        .help("Print each colour that would be sent, and send nothing");
+    let run = Command::new("run")
+        .about("Make your devices follow the load. Only --dry-run is built so far")
+        .arg(dry_run);
     Command::new("alien-light")
         .about("Makes a PC's lighting follow what the PC is doing")
         .subcommand_required(true)
         .arg_required_else_help(true)
-        .subcommand(devices)
+        .subcommands([devices, load, run])
 }
 
-/// Prints `output`. A reader that closes the pipe early, as `head` does, has seen enough, so
-/// that isn't an error.
-fn print(output: &str) -> Result<()> {
-    let mut stdout = io::stdout().lock();
-    match stdout
-        .write_all(output.as_bytes())
-        .and_then(|()| stdout.flush())
-    {
+/// Checks that printing worked. A reader that closes the pipe early, as `head` does, has seen
+/// enough, so that isn't an error.
+fn printed(result: io::Result<()>) -> Result<()> {
+    match result {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
             Err(error).context("The output couldn't be written. Check where it's going.")
         }
