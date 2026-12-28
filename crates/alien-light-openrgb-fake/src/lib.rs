@@ -1,7 +1,8 @@
 //! A fake OpenRGB server, which keeps tests away from real lights.
 //!
-//! It listens on this computer, at a free port the system picks. It answers the four messages
-//! Alien Light sends as OpenRGB 1.1 does, and fails the test if it gets any other.
+//! It listens on this computer, at a free port the system picks. It answers the six messages
+//! Alien Light sends as OpenRGB 1.1 does, and fails the test if it gets any other. It records the
+//! two that change a device, and checks what's in them.
 
 mod device;
 
@@ -10,11 +11,11 @@ use std::{
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     panic,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub use device::{Device, Zone, describe, sample_devices};
@@ -39,6 +40,21 @@ pub enum Fault {
     Slow(Duration),
     /// It answers this message with these bytes, then closes its side of the connection.
     Raw(u32, Vec<u8>),
+    /// It sends these bytes, which nobody asked for, after each answer to this message.
+    Unasked(u32, Vec<u8>),
+    /// It acknowledges message `kind` for this device with a status that isn't success.
+    Refused { device: u32, kind: u32, status: u32 },
+}
+
+/// A message that changes a device, which the fake server got.
+#[derive(Clone, Copy, Debug)]
+pub struct Change {
+    /// The device's ID.
+    pub device: u32,
+    /// The red, green, and blue every LED got, or `None` for a choice of the per-LED mode.
+    pub colour: Option<[u8; 3]>,
+    /// When it arrived.
+    pub at: Instant,
 }
 
 /// A running fake server, which stops when it's dropped.
@@ -51,6 +67,7 @@ pub struct FakeServer {
     /// connection takes about two seconds.
     _listener: Arc<TcpListener>,
     stopping: Arc<AtomicBool>,
+    changes: Arc<Mutex<Vec<Change>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -72,16 +89,19 @@ impl FakeServer {
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopping);
         let accepting = Arc::clone(&listener);
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&changes);
         let thread = thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
                 let (stream, _) = accepting.accept().expect("the client should connect");
-                serve(stream, &devices, &fault);
+                serve(stream, &devices, &fault, &record);
             }
         });
         Self {
             port,
             _listener: listener,
             stopping,
+            changes,
             thread: Some(thread),
         }
     }
@@ -90,6 +110,13 @@ impl FakeServer {
     #[must_use]
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Returns each message that changes a device, in the order they arrived.
+    #[must_use]
+    pub fn changes(&self) -> Vec<Change> {
+        let changes = self.changes.lock();
+        changes.unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -109,7 +136,7 @@ impl Drop for FakeServer {
 }
 
 /// Answers one client until it closes its connection.
-fn serve(mut stream: TcpStream, devices: &[Device], fault: &Fault) {
+fn serve(mut stream: TcpStream, devices: &[Device], fault: &Fault, changes: &Mutex<Vec<Change>>) {
     stream
         .set_read_timeout(Some(PATIENCE))
         .expect("the time limit should be valid");
@@ -119,7 +146,7 @@ fn serve(mut stream: TcpStream, devices: &[Device], fault: &Fault) {
     };
     let mut answering = true;
     while let Some((device, kind, payload)) = receive(&mut stream) {
-        let mut answer = answer(device, kind, &payload, version, devices, fault);
+        let mut answer = answer(device, kind, &payload, version, devices, fault, changes);
         if !answering {
             continue;
         }
@@ -133,6 +160,7 @@ fn serve(mut stream: TcpStream, devices: &[Device], fault: &Fault) {
                 answering = false;
                 answer.clone_from(bytes);
             }
+            Fault::Unasked(after, bytes) if *after == kind => answer.extend(bytes),
             _ => {}
         }
         // The client can close at any time, so a failure to send isn't a fault.
@@ -158,7 +186,7 @@ fn receive(stream: &mut TcpStream) -> Option<(u32, u32, Vec<u8>)> {
     let word = |at: usize| u32::from_le_bytes([0, 1, 2, 3].map(|byte| header[at + byte]));
     let (device, kind, size) = (word(4), word(8), word(12));
     assert!(
-        size <= 64,
+        size <= 1024,
         "Alien Light's messages are short, but this one has {size} bytes"
     );
     let mut payload = vec![0; size as usize];
@@ -176,6 +204,7 @@ fn answer(
     version: u32,
     devices: &[Device],
     fault: &Fault,
+    changes: &Mutex<Vec<Change>>,
 ) -> Vec<u8> {
     let mut answer = match kind {
         40 => {
@@ -218,14 +247,83 @@ fn answer(
                 .map(|known| message(device, 1, &describe(known)))
                 .unwrap_or_default()
         }
-        _ => panic!("the fake server got message {kind}, which isn't one of the four it allows"),
+        1050 | 1100 => change(device, kind, payload, devices, changes),
+        _ => panic!("the fake server got message {kind}, which isn't one of the six it allows"),
     };
     if version >= 6 {
-        // OpenRGB 1.1 reports success even for a device that's gone.
-        let acknowledged = [kind.to_le_bytes(), 0_u32.to_le_bytes()].concat();
+        // OpenRGB 1.1 reports success even when it's asked for the details of a device that's gone.
+        let status = match fault {
+            Fault::Refused {
+                device: refused,
+                kind: at,
+                status,
+            } if (*refused, *at) == (device, kind) => *status,
+            _ => 0,
+        };
+        let acknowledged = [kind.to_le_bytes(), status.to_le_bytes()].concat();
         answer.extend(message(device, 10, &acknowledged));
     }
     answer
+}
+
+/// Checks and records a message that changes a device, and returns what OpenRGB tells every client
+/// about the change.
+fn change(
+    device: u32,
+    kind: u32,
+    payload: &[u8],
+    devices: &[Device],
+    changes: &Mutex<Vec<Change>>,
+) -> Vec<u8> {
+    let at = Instant::now();
+    let mut changes = changes.lock().expect("no test should have failed yet");
+    let known = devices.iter().find(|known| known.id == device);
+    let known = known.expect("a change should be for a device in the list");
+    let (colour, news) = if kind == 1100 {
+        assert!(payload.is_empty(), "the choice of a mode has no data");
+        (None, describe(known))
+    } else {
+        let mut modes = changes.iter().filter(|change| change.colour.is_none());
+        assert!(
+            modes.any(|change| change.device == device),
+            "the per-LED mode should be chosen before a colour is sent"
+        );
+        (Some(one_colour(payload, known.leds)), payload.to_vec())
+    };
+    changes.push(Change { device, colour, at });
+    message(device, 1150, &news)
+}
+
+/// Checks a payload that sets every LED to the same colour, and returns that colour.
+fn one_colour(payload: &[u8], leds: u16) -> [u8; 3] {
+    let size = u32::try_from(payload.len()).expect("the payload should be small");
+    assert!(
+        size >= 10,
+        "the colours should have a size, a count, and one colour"
+    );
+    let (head, colours) = payload.split_at(6);
+    assert_eq!(
+        head[..4],
+        size.to_le_bytes(),
+        "the size should be the payload's"
+    );
+    assert_eq!(
+        head[4..],
+        leds.to_le_bytes(),
+        "each LED should get a colour"
+    );
+    assert_eq!(
+        colours.len(),
+        usize::from(leds) * 4,
+        "each colour has 4 bytes"
+    );
+    let first = &colours[..4];
+    assert!(
+        colours.chunks(4).all(|colour| colour == first),
+        "every LED should get the same colour"
+    );
+    assert_eq!(first[3], 0, "a colour should end with a zero byte");
+    [first[0], first[1], first[2]]
 }
 
 /// Builds a message from its device ID, number, and payload.

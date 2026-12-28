@@ -1,5 +1,7 @@
 //! The devices a fake server lists, and how OpenRGB 1.1 describes one.
 
+use std::iter::repeat;
+
 /// Fills each number that Alien Light reads past, so reading one by mistake shows.
 const UNUSED: u32 = 0xa5a5_a5a5;
 
@@ -22,6 +24,9 @@ pub struct Device {
     pub active_mode: i32,
     /// The names of its modes.
     pub modes: Vec<String>,
+    /// What each mode in `modes` colours, in the same order: 1 is each LED, 2 is up to the mode,
+    /// and 0 is nothing. A mode without one here gets a number that means nothing.
+    pub colour_modes: Vec<u32>,
     /// Its zones.
     pub zones: Vec<Zone>,
     /// How many LEDs it has.
@@ -56,6 +61,7 @@ pub fn sample_devices() -> Vec<Device> {
         location: "HID: /dev/hidraw9".to_owned(),
         active_mode: 1,
         modes: names(&["Direct", "Rainbow", "Off"]),
+        colour_modes: vec![1, 0, 0],
         zones: vec![
             Zone {
                 name: "Inner ring".to_owned(),
@@ -106,7 +112,10 @@ pub fn describe(device: &Device) -> Vec<u8> {
     text(&mut out, &device.location);
     count(&mut out, device.modes.len());
     out.extend(device.active_mode.to_le_bytes());
-    device.modes.iter().for_each(|name| mode(&mut out, name));
+    let colour_modes = device.colour_modes.iter().copied();
+    for (name, colours) in device.modes.iter().zip(colour_modes.chain(repeat(UNUSED))) {
+        mode(&mut out, name, colours);
+    }
     count(&mut out, device.zones.len());
     device.zones.iter().for_each(|part| zone(&mut out, part));
     out.extend(device.leds.to_le_bytes());
@@ -128,10 +137,11 @@ pub fn describe(device: &Device) -> Vec<u8> {
     [size.to_le_bytes().as_slice(), &out].concat()
 }
 
-fn mode(out: &mut Vec<u8>, name: &str) {
+fn mode(out: &mut Vec<u8>, name: &str, colours: u32) {
     text(out, name);
-    // The flags, and the ranges and values of the speed, brightness, direction, and colours.
-    numbers(out, &[UNUSED; 11]);
+    // The flags, and the ranges and values of the speed, brightness, and direction.
+    numbers(out, &[UNUSED; 10]);
+    numbers(out, &[colours]);
     count(out, 1);
     numbers(out, &[UNUSED]);
 }
@@ -153,7 +163,7 @@ fn zone(out: &mut Vec<u8>, zone: &Zone) {
     // The flags, and the active mode.
     numbers(out, &[UNUSED; 2]);
     count(out, zone.modes.len());
-    zone.modes.iter().for_each(|name| mode(out, name));
+    zone.modes.iter().for_each(|name| mode(out, name, UNUSED));
     text(out, "The zone's other name");
 }
 
