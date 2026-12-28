@@ -1,6 +1,8 @@
 //! The fade, which moves the colour shown towards the colour that the load asks for.
+//!
+//! The constants here become settings later.
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use crate::{Colour, Load, colour_at, position};
 
@@ -17,15 +19,28 @@ const WHOLE_FADE: Duration = Duration::from_secs(2);
 /// goes on from where it was instead of flashing to its end.
 const LONGEST_STEP: Duration = Duration::from_millis(400);
 
+/// How far back smoothing looks. The load that counts is the median over this time, so a change
+/// shows once it has lasted for more than half of it.
+///
+/// Half is just over two readings at the program's one a second, which is what a one-second
+/// spike can touch. An average would have to be too slow for a real change before it hid one.
+/// Idle to full then settles about 4.5 seconds after the first full reading.
+const SMOOTHING: Duration = Duration::from_millis(4_500);
+
+/// The smallest change that starts a fade, as a share of the line from idle to full. Reaching
+/// either end always starts one.
+const LEAST_CHANGE: f32 = 0.05;
+
 /// Moves the colour shown towards the load's colour over time, and says when to send it.
 ///
 /// It moves along the same line of colours that [`load_colour`](crate::load_colour) uses, so a
 /// fade between idle and full always goes through busy.
 #[derive(Clone, Debug, Default)]
 pub struct Fade {
+    smoothing: Smoothing,
     /// Where the last update sits on the line of colours, or `None` before the first.
     shown: Option<f32>,
-    /// Whether the colour shown was still short of the load's colour at the last call.
+    /// Whether a fade has started and not yet ended.
     moving: bool,
     /// The time that `shown` has been worked out up to. It's never before the last update.
     moved_at: Duration,
@@ -36,18 +51,21 @@ impl Fade {
     ///
     /// `now` is the time since any fixed moment, such as the program's start. The first update
     /// is the load's own colour, because nothing is known to be showing yet. After that, updates
-    /// are at least [`UPDATE_GAP`] apart, the last one of a fade is exactly the load's colour,
-    /// and none follow it until the load's colour changes. A `now` that stands still or goes
-    /// back asks for nothing until it catches up.
+    /// follow the smoothed load, at least [`UPDATE_GAP`] apart. The last one of a fade is exactly
+    /// the smoothed load's colour, and none follow it until that load has moved far enough to
+    /// see, or to either end. A `now` that stands still or goes back asks for nothing until it
+    /// catches up.
     #[must_use]
     pub fn update(&mut self, load: Load, now: Duration) -> Option<Colour> {
-        let target = position(load);
+        let target = self.smoothing.add(load, now);
         let Some(shown) = self.shown else {
             self.shown = Some(target);
             self.moved_at = now;
             return Some(colour_at(target));
         };
-        if colour_at(shown) == colour_at(target) {
+        let at_end = target <= 0.0 || target >= 1.0;
+        let worth_it = self.moving || at_end || (target - shown).abs() >= LEAST_CHANGE;
+        if !worth_it || colour_at(shown) == colour_at(target) {
             self.moving = false;
             return None;
         }
@@ -64,7 +82,65 @@ impl Fade {
         let next = target.clamp(shown - step, shown + step);
         self.shown = Some(next);
         self.moved_at = now;
+        self.moving = colour_at(next) != colour_at(target);
         Some(colour_at(next))
+    }
+}
+
+/// The load's recent positions on the line of colours, which cover [`SMOOTHING`] in all.
+#[derive(Clone, Debug, Default)]
+struct Smoothing {
+    /// Each position with how long it lasted, oldest first.
+    recent: VecDeque<(f32, Duration)>,
+    /// Whether the last load had a GPU reading.
+    had_gpu: bool,
+    /// The latest time seen.
+    seen: Duration,
+}
+
+impl Smoothing {
+    /// Adds a load, and returns the median position.
+    ///
+    /// Each load stands for the time since the one before. So after a long gap, such as sleep,
+    /// the new load covers it all, and the old ones are gone. The first load stands for the time
+    /// before it too. A GPU that comes or goes changes what the position measures, so that
+    /// starts again in the same way.
+    fn add(&mut self, load: Load, now: Duration) -> f32 {
+        let position = position(load);
+        if self.had_gpu != load.gpu.is_some() {
+            self.recent.clear();
+        }
+        let mut lasted = now.saturating_sub(self.seen).min(SMOOTHING);
+        if self.recent.is_empty() {
+            lasted = SMOOTHING;
+        }
+        self.had_gpu = load.gpu.is_some();
+        self.seen = self.seen.max(now);
+
+        // Make room by forgetting the oldest time.
+        let mut excess = lasted;
+        while let Some((_, oldest)) = self.recent.front_mut() {
+            if *oldest > excess {
+                *oldest -= excess;
+                break;
+            }
+            excess -= *oldest;
+            self.recent.pop_front();
+        }
+        match self.recent.back_mut() {
+            Some((last, time)) if *last == position => *time += lasted,
+            _ if lasted.is_zero() => {}
+            _ => self.recent.push_back((position, lasted)),
+        }
+
+        let mut sorted: Vec<_> = self.recent.iter().copied().collect();
+        sorted.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        let mut covered = Duration::ZERO;
+        let median = sorted.iter().find(|(_, time)| {
+            covered += *time;
+            covered * 2 >= SMOOTHING
+        });
+        median.map_or(position, |(median, _)| *median)
     }
 }
 
@@ -73,7 +149,7 @@ mod tests {
     use std::time::Duration;
 
     use super::Fade;
-    use crate::{BUSY, Colour, FULL, IDLE, Load, load_colour};
+    use crate::{BUSY, Colour, FULL, IDLE, Load, load_colour, position};
 
     /// An update, and the millisecond it came at.
     type Update = (u64, Colour);
@@ -84,6 +160,21 @@ mod tests {
             gpu: None,
             memory: 0.0,
         }
+    }
+
+    fn gpu(gpu: f32) -> Load {
+        Load {
+            gpu: Some(gpu),
+            ..cpu(0.0)
+        }
+    }
+
+    /// Plays each reading for a second, as the program does, and collects the updates.
+    fn replay(fade: &mut Fade, start: u64, loads: &[Load]) -> Vec<Update> {
+        let seconds = (start..).step_by(1_000).zip(loads);
+        seconds
+            .flat_map(|(at, load)| play(fade, *load, (at..at + 1_000).step_by(200)))
+            .collect()
     }
 
     /// A fade that already shows the idle colour, sent at 0 ms.
@@ -122,23 +213,26 @@ mod tests {
     #[test]
     fn idle_to_full_takes_two_seconds_through_busy() {
         let mut fade = idle();
+        assert_eq!(play(&mut fade, cpu(0.0), (0..1_000).step_by(200)), []);
         let updates = play(&mut fade, cpu(100.0), (1_000..9_000).step_by(200));
         let mut colours = vec![IDLE];
         colours.extend(updates.iter().map(|(_, colour)| colour));
         check_rises(&colours);
         assert!(colours.contains(&BUSY), "{updates:?}");
-        assert_eq!(updates.last(), Some(&(3_000, FULL)), "{updates:?}");
+        // Smoothing holds it back for 2.2 seconds first.
+        assert_eq!(updates[0].0, 3_400, "{updates:?}");
+        assert_eq!(updates.last(), Some(&(5_200, FULL)), "{updates:?}");
     }
 
     #[test]
     fn every_fade_ends_on_the_exact_colour_then_stops() {
         let mut fade = idle();
         let mut start = 1_000;
-        for percent in [95.0, 7.0, 50.0, 51.0, 33.3, 88.8, 5.0] {
+        for percent in [95.0, 7.0, 50.0, 60.0, 33.3, 88.8, 5.0] {
             let load = cpu(percent);
-            let updates = play(&mut fade, load, (start..start + 2_300).step_by(7));
+            let updates = play(&mut fade, load, (start..start + 5_000).step_by(7));
             assert_eq!(updates.last().unwrap().1, load_colour(load), "{percent}%");
-            start += 2_300;
+            start += 5_000;
             // An hour of the same load asks for nothing more.
             let steady = play(&mut fade, load, (start..start + 3_600_000).step_by(1_000));
             assert_eq!(steady, [], "{percent}%");
@@ -151,9 +245,9 @@ mod tests {
         let mut fade = idle();
         let mut times = vec![0];
         // The load changes at awkward moments, and the caller asks every millisecond.
-        for (turn, start) in (1..30_000).step_by(130).enumerate() {
+        for (turn, start) in (1..200_000).step_by(3_130).enumerate() {
             let load = cpu([100.0, 40.0, 0.0, 70.0, 70.0, 0.0, 0.0][turn % 7]);
-            let updates = play(&mut fade, load, start..start + 130);
+            let updates = play(&mut fade, load, start..start + 3_130);
             times.extend(updates.iter().map(|(time, _)| time));
         }
         assert!(times.len() > 50, "{times:?}");
@@ -162,10 +256,13 @@ mod tests {
 
     #[test]
     fn a_new_target_carries_on_from_the_colour_shown() {
-        let mut fade = idle();
-        let mut rise = play(&mut fade, cpu(100.0), 0..1_100);
-        // Turn back just before an update is due, when the fade is furthest from what it sent.
-        let mut fall = play(&mut fade, cpu(0.0), 1_199..4_000);
+        let mut fade = Fade::default();
+        assert_eq!(play(&mut fade, gpu(0.0), 0..1), [(0, IDLE)]);
+        let mut rise = play(&mut fade, gpu(100.0), 1..3_000);
+        // Lose the GPU, which turns the fade back at once. Do it just before an update is due,
+        // when the fade is furthest from what it sent.
+        let turn = rise.last().unwrap().0 + 199;
+        let mut fall = play(&mut fade, cpu(0.0), turn..turn + 5_000);
         assert_eq!(fall.last().unwrap().1, IDLE);
         fall.reverse();
         fall.push(rise.pop().unwrap());
@@ -177,13 +274,13 @@ mod tests {
         const NIGHT: u64 = 8 * 60 * 60 * 1_000;
         // Asleep part-way through a fade.
         let mut fade = idle();
-        play(&mut fade, cpu(100.0), 0..500);
+        assert_eq!(play(&mut fade, cpu(100.0), 0..2_700).len(), 2);
         let woken = fade.update(cpu(100.0), Duration::from_millis(NIGHT));
         assert!(woken.is_some_and(|colour| colour.blue == 0xff), "{woken:?}");
         let rest = play(&mut fade, cpu(100.0), NIGHT..NIGHT + 2_000);
         assert_eq!(rest.last().unwrap().1, FULL);
 
-        // Asleep while steady, and busy on waking.
+        // Asleep while steady, and busy on waking. The readings from before don't count.
         let mut fade = idle();
         let updates = play(&mut fade, cpu(100.0), NIGHT..NIGHT + 300);
         assert_eq!(updates.len(), 1);
@@ -193,15 +290,78 @@ mod tests {
     #[test]
     fn a_time_that_stops_or_goes_back_asks_for_nothing() {
         let mut fade = idle();
-        let shown = play(&mut fade, cpu(100.0), 1_000..1_500);
+        let shown = play(&mut fade, cpu(100.0), 1_000..2_700);
         let mut colours = vec![shown.last().unwrap().1];
-        assert_eq!(play(&mut fade, cpu(100.0), [1_500; 99].into_iter()), []);
+        assert_eq!(play(&mut fade, cpu(100.0), [2_700; 99].into_iter()), []);
         // The load settles and rises again while the time is behind.
         assert_eq!(play(&mut fade, cpu(0.0), 0..10), []);
-        assert_eq!(play(&mut fade, cpu(100.0), 0..1_500), []);
-        let rest = play(&mut fade, cpu(100.0), 1_500..4_000);
+        assert_eq!(play(&mut fade, cpu(100.0), 0..2_700), []);
+        let rest = play(&mut fade, cpu(100.0), 2_700..6_000);
         colours.extend(rest.iter().map(|(_, colour)| colour));
         check_rises(&colours);
         assert_eq!(colours.last(), Some(&FULL));
+    }
+
+    #[test]
+    fn a_wavering_load_with_a_spike_sends_next_to_nothing() {
+        // Like a game's GPU load, one reading a second, which sent 39 updates before smoothing.
+        let game = [
+            44, 42, 45, 41, 46, 43, 47, 44, 41, 45, 43, 46, 42, 44, 47, 43, 41, 45, 44, 46, 42, 72,
+            58, 43, 45, 41, 44, 47, 42, 46, 43, 45, 44, 41, 47, 43, 46, 42, 44, 45, 43, 47, 41, 44,
+            46,
+        ];
+        let updates = replay(&mut Fade::default(), 0, &game.map(|load| gpu(load as f32)));
+        assert!(updates.len() <= 3, "{updates:?}");
+    }
+
+    #[test]
+    fn a_spike_or_a_dip_of_two_readings_sends_nothing() {
+        for (usual, odd) in [(44.0, 100.0), (90.0, 0.0)] {
+            let loads = [usual, usual, odd, odd, usual, usual, usual].map(gpu);
+            let updates = replay(&mut Fade::default(), 0, &loads);
+            assert_eq!(updates, [(0, load_colour(gpu(usual)))]);
+        }
+    }
+
+    #[test]
+    fn a_small_change_waits_until_it_adds_up() {
+        let mut fade = Fade::default();
+        // 4 points of load are 4.4% of the line of colours, and 5 are 5.6%.
+        assert_eq!(replay(&mut fade, 0, &[cpu(50.0); 9]).len(), 1);
+        assert_eq!(replay(&mut fade, 9_000, &[cpu(54.0); 9]), []);
+        assert_eq!(replay(&mut fade, 18_000, &[cpu(46.0); 9]), []);
+        let updates = replay(&mut fade, 27_000, &[cpu(55.0); 9]);
+        assert_eq!(updates.last().unwrap().1, load_colour(cpu(55.0)));
+
+        // A drift of a tenth of a point each second never leaves the colour far behind.
+        for step in 0..350 {
+            let load = cpu(55.0 + step as f32 / 10.0);
+            replay(&mut fade, 36_000 + step * 1_000, &[load]);
+            let out = position(load) - fade.shown.unwrap();
+            assert!(out.abs() < 0.06, "{load:?} is {out} out");
+        }
+    }
+
+    #[test]
+    fn fully_idle_and_fully_busy_always_count() {
+        for (near, end, colour) in [(7.0, 5.0, IDLE), (93.0, 95.0, FULL)] {
+            let mut fade = Fade::default();
+            replay(&mut fade, 0, &[cpu(near); 9]);
+            let updates = replay(&mut fade, 9_000, &[cpu(end); 9]);
+            assert_eq!(updates.last().unwrap().1, colour);
+            assert_eq!(replay(&mut fade, 18_000, &[cpu(near); 9]), []);
+        }
+    }
+
+    #[test]
+    fn a_gpu_that_comes_or_goes_takes_its_old_readings_with_it() {
+        for (before, after) in [(gpu(90.0), cpu(20.0)), (cpu(20.0), gpu(90.0))] {
+            let mut fade = Fade::default();
+            replay(&mut fade, 0, &[before; 9]);
+            let updates = replay(&mut fade, 9_000, &[after; 3]);
+            // The fade starts at once, with no wait for the smoothing.
+            assert_eq!(updates[0].0, 9_200);
+            assert_eq!(updates.last().unwrap().1, load_colour(after));
+        }
     }
 }
