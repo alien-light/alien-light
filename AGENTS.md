@@ -17,6 +17,8 @@ The website is in [alien-light/website](https://github.com/alien-light/website).
 
 When you add or move a top-level folder, update this list in the same pull request.
 
+Name a YAML file `.yaml`, never `.yml`, unless a tool accepts only `.yml`.
+
 ## Commands
 
 Run every check through the `justfile`'s recipes, never Cargo directly, so it runs the same way on every machine and in CI.
