@@ -47,6 +47,9 @@ pub enum Fault {
 #[derive(Debug)]
 pub struct FakeServer {
     port: u16,
+    /// Keeps the port open until the thread has ended, even if it panicked. On Windows, a refused
+    /// connection takes about two seconds.
+    _listener: Arc<TcpListener>,
     stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -61,20 +64,23 @@ impl FakeServer {
     #[must_use]
     pub fn start(devices: Vec<Device>, fault: Fault) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port should be free");
+        let listener = Arc::new(listener);
         let port = listener
             .local_addr()
             .expect("the port should be known")
             .port();
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopping);
+        let accepting = Arc::clone(&listener);
         let thread = thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
-                let (stream, _) = listener.accept().expect("the client should connect");
+                let (stream, _) = accepting.accept().expect("the client should connect");
                 serve(stream, &devices, &fault);
             }
         });
         Self {
             port,
+            _listener: listener,
             stopping,
             thread: Some(thread),
         }
@@ -90,7 +96,8 @@ impl FakeServer {
 impl Drop for FakeServer {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::SeqCst);
-        // Wakes the thread if it's waiting for a client. It has already stopped if this fails.
+        // Wakes the thread if it's waiting for a client. If the thread has already ended,
+        // `_listener` still holds the port open, so this isn't refused.
         drop(TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)));
         if let Some(thread) = self.thread.take()
             && let Err(reason) = thread.join()
@@ -231,4 +238,28 @@ pub fn message(device: u32, kind: u32, payload: &[u8]) -> Vec<u8> {
     let size = u32::try_from(payload.len()).expect("a test's payload should be small");
     let header = [device, kind, size].map(u32::to_le_bytes).concat();
     [b"ORGB", header.as_slice(), payload].concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        net::{Ipv4Addr, TcpStream},
+        sync::atomic::Ordering,
+        thread,
+    };
+
+    use super::{FakeServer, Fault};
+
+    #[test]
+    fn the_port_stays_open_after_the_thread_ends() {
+        let server = FakeServer::start(Vec::new(), Fault::None);
+        let connect = || TcpStream::connect((Ipv4Addr::LOCALHOST, server.port()));
+        server.stopping.store(true, Ordering::SeqCst);
+        // The thread has either seen `stopping` already, or serves this client and then sees it.
+        drop(connect());
+        while !server.thread.as_ref().unwrap().is_finished() {
+            thread::yield_now();
+        }
+        connect().expect("the connection should not be refused");
+    }
 }
