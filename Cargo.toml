@@ -16,7 +16,6 @@ publish = false
 [workspace.dependencies]
 alien-light-openrgb-fake = { path = "crates/alien-light-openrgb-fake" }
 proptest = "1.12.0"
-thiserror = "2.0.21"
 
 [workspace.lints.rust]
 # A crate that can't avoid `unsafe` copies these tables and uses "deny" instead.

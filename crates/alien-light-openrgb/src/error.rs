@@ -1,8 +1,7 @@
-use std::io;
+use std::{error, fmt, io};
 
 /// Why the devices couldn't be listed.
-#[derive(Debug, thiserror::Error)]
-#[error(transparent)]
+#[derive(Debug)]
 pub struct Error(Box<Repr>);
 
 /// What went wrong, for a caller that says what to do about it.
@@ -21,17 +20,12 @@ pub enum ErrorKind {
     Damaged,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub(crate) enum Repr {
-    #[error("couldn't connect to port {port}")]
     NotRunning { port: u16, source: io::Error },
-    #[error("OpenRGB speaks version {version} of its protocol, and version 6 is needed")]
     TooOld { version: u32 },
-    #[error("OpenRGB took too long to answer")]
     Timeout,
-    #[error("the connection to OpenRGB closed early")]
     Disconnected { source: io::Error },
-    #[error("OpenRGB's reply is damaged: {0}")]
     Damaged(&'static str),
 }
 
@@ -45,6 +39,30 @@ impl Error {
             Repr::Timeout => ErrorKind::Timeout,
             Repr::Disconnected { .. } => ErrorKind::Disconnected,
             Repr::Damaged(_) => ErrorKind::Damaged,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &*self.0 {
+            Repr::NotRunning { port, .. } => write!(f, "couldn't connect to port {port}"),
+            Repr::TooOld { version } => write!(
+                f,
+                "OpenRGB speaks version {version} of its protocol, and version 6 is needed"
+            ),
+            Repr::Timeout => f.write_str("OpenRGB took too long to answer"),
+            Repr::Disconnected { .. } => f.write_str("the connection to OpenRGB closed early"),
+            Repr::Damaged(how) => write!(f, "OpenRGB's reply is damaged: {how}"),
+        }
+    }
+}
+
+impl error::Error for Error {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match &*self.0 {
+            Repr::NotRunning { source, .. } | Repr::Disconnected { source } => Some(source),
+            Repr::TooOld { .. } | Repr::Timeout | Repr::Damaged(_) => None,
         }
     }
 }

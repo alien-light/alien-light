@@ -1,7 +1,8 @@
 //! What the client says when OpenRGB is missing, old, slow, or sends damaged messages.
 
 use std::{
-    io::Write,
+    error::Error as _,
+    io::{self, Write},
     net::{Ipv4Addr, TcpListener},
     thread,
     time::{Duration, Instant},
@@ -46,6 +47,48 @@ fn with_size(mut details: Vec<u8>) -> Vec<u8> {
     let size = u32::try_from(details.len()).unwrap();
     details[..4].copy_from_slice(&size.to_le_bytes());
     details
+}
+
+#[test]
+fn an_error_says_what_went_wrong_and_keeps_its_cause() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let error = devices(port, PATIENT).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("couldn't connect to port {port}")
+    );
+    let cause = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(cause.kind(), io::ErrorKind::ConnectionRefused);
+
+    let fail = |fault, timeout| {
+        let server = FakeServer::start(sample_devices(), fault);
+        devices(server.port(), timeout).unwrap_err()
+    };
+    let error = fail(Fault::Raw(1, Vec::new()), PATIENT);
+    assert_eq!(error.to_string(), "the connection to OpenRGB closed early");
+    let cause = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(cause.kind(), io::ErrorKind::UnexpectedEof);
+
+    let short = Duration::from_millis(100);
+    for (fault, timeout, message) in [
+        (
+            Fault::Version(5),
+            PATIENT,
+            "OpenRGB speaks version 5 of its protocol, and version 6 is needed",
+        ),
+        (Fault::Silent(1), short, "OpenRGB took too long to answer"),
+        (
+            Fault::Raw(0, claim(0, u32::MAX)),
+            PATIENT,
+            "OpenRGB's reply is damaged: it's too big",
+        ),
+    ] {
+        let error = fail(fault, timeout);
+        assert_eq!(error.to_string(), message);
+        assert!(error.source().is_none(), "{error}");
+    }
 }
 
 #[test]

@@ -8,9 +8,6 @@ repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[dependencies]
-thiserror.workspace = true
-
 [dev-dependencies]
 alien-light-openrgb-fake.workspace = true
 proptest = { workspace = true, features = ["std"], default-features = false }
