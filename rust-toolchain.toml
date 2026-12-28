@@ -1,0 +1,6 @@
+# Every contributor compiles with the same rustc, Clippy, and rustfmt. Move the pin on each
+# stable release, in the change that fixes what its new lints report.
+[toolchain]
+channel = "1.101"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

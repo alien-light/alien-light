@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-AU
+
+reviews:
+  profile: chill
+  # Advisory only: CodeRabbit comments, and the maintainer reviews and merges.
+  request_changes_workflow: false
+  poem: false
+  # Keep the summary out of the pull request description, which becomes the squash commit's body.
+  high_level_summary: false
+  in_progress_fortune: false
+  auto_review:
+    # Greptile reviews each pull request when it opens. CodeRabbit reviews only when someone
+    # comments `@coderabbitai review`.
+    enabled: false
+    drafts: false
+    ignore_usernames:
+      - renovate[bot]
+  path_filters:
+    - "!**/Cargo.lock"
+    - "!assets/logo/export/**"
+
+knowledge_base:
+  code_guidelines:
+    # Each entry applies to every file, because a rule without a file scope is skipped otherwise.
+    filePatterns:
+      - files: "**/AGENTS.md"
+        applyTo: "**"
+      - files: "**/REVIEW.md"
+        applyTo: "**"
+      - files: "**/DESIGN.md"
+        applyTo: "**"

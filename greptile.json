@@ -1,0 +1,35 @@
+{
+  "strictness": 2,
+  "commentTypes": ["logic", "syntax", "style"],
+  "autoReview": ["open"],
+  "triggerOnDrafts": false,
+  "excludeAuthors": ["renovate[bot]", "dependabot[bot]"],
+  "shouldUpdateDescription": false,
+  "ignorePatterns": "**/Cargo.lock\nassets/logo/export/**",
+  "instructions": "Write every comment in Australian English. Reviews are advisory: the maintainer reviews and merges, so never request changes or block a merge. Don't add poems or jokes.",
+  "context": {
+    "repos": ["awesome-humans/rust"]
+  },
+  "customContext": {
+    "files": [
+      {
+        "path": "AGENTS.md",
+        "description": "This repository's rules for every change."
+      },
+      {
+        "path": "REVIEW.md",
+        "description": "What this repository wants flagged in a review, and at what severity."
+      },
+      {
+        "path": "DESIGN.md",
+        "description": "How Alien Light looks and reads. Apply it to anything a user sees."
+      }
+    ],
+    "other": [
+      {
+        "content": "The Rust conventions are the files under opinions/ in awesome-humans/rust, at its default branch, including the house opinions of the simon-mckenna profile. Read each one that covers the change, and apply it as REVIEW.md says. Where this repository's rules differ, they win.",
+        "scope": ["**/*.rs", "**/*.toml", ".cargo/**", ".config/**"]
+      }
+    ]
+  }
+}
