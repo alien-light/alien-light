@@ -9,7 +9,7 @@ This file holds the facts every change needs. It doesn't say how to plan or carr
 - **[roadmap.yaml](roadmap.yaml):** what's done, planned, and dropped. Only the maintainer changes an item's `when`.
 - **[REVIEW.md](REVIEW.md):** what a review flags.
 - **[DESIGN.md](DESIGN.md):** how things look and read.
-- **`crates/alien-light/`:** the engine as a library, which turns hardware load into one colour. It only does sums, with no I/O. Beside it is the program, `alien-light`. Its one command so far, `alien-light devices`, lists the devices OpenRGB has found.
+- **`crates/alien-light/`:** the engine as a library, which turns hardware load into one colour and fades between colours. It only does sums, with no I/O. Beside it is the program, `alien-light`. `alien-light devices` lists the devices OpenRGB has found, `alien-light load` shows the load and its colour, and `alien-light run --dry-run` prints the updates that would be sent. `src/meter.rs` reads the load, and owns every platform difference in doing so.
 - **`crates/alien-light-openrgb/`:** the client that lists the devices OpenRGB has found. It only reads. It depends on nothing else here, apart from the fake server for its tests.
 - **`crates/alien-light-openrgb-fake/`:** a fake OpenRGB server for tests. It fails a test that sends a message it doesn't allow.
 - **`assets/logo/`:** (planned) the logo. Edit the source files there, and never the ones under `export/`.

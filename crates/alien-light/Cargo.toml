@@ -18,7 +18,9 @@ clap = { workspace = true, features = [
   "std",
   "usage",
 ], default-features = false }
+nvml-wrapper.workspace = true
 serde_json = { workspace = true, features = ["std"], default-features = false }
+sysinfo = { workspace = true, features = ["system"], default-features = false }
 
 [dev-dependencies]
 alien-light-openrgb-fake.workspace = true

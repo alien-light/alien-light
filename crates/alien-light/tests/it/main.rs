@@ -1,15 +1,20 @@
-//! Runs the built program against a fake OpenRGB server.
+//! Runs the built program, with a fake OpenRGB server where it needs one.
 
 mod failures;
 mod listing;
+mod load;
 
 use std::process::{Command, Output};
 
 use alien_light_openrgb_fake::{Device, FakeServer, Fault};
 
+fn alien_light() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_alien-light"))
+}
+
 /// The command `alien-light devices`. It always names a port, so no test reaches a real OpenRGB.
 fn devices(port: impl ToString, extra: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_alien-light"));
+    let mut command = alien_light();
     command
         .args(["devices", "--port", &port.to_string()])
         .args(extra);

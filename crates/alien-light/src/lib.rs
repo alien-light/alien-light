@@ -1,6 +1,13 @@
 //! The Alien Light engine, which works out the colour the lights show.
 //!
-//! It only does sums. The caller reads the hardware, and sends the colour to the lights.
+//! It only does sums. The caller reads the hardware and the clock, and sends the colour to the
+//! lights.
+
+mod fade;
+
+use std::fmt;
+
+pub use fade::{Fade, UPDATE_GAP};
 
 /// How hard the PC is working, with each load as a percentage.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +29,13 @@ pub struct Colour {
     pub green: u8,
     /// The blue channel.
     pub blue: u8,
+}
+
+/// Writes the colour as hex, such as `#2a5cff`.
+impl fmt::Display for Colour {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{:02x}{:02x}{:02x}", self.red, self.green, self.blue)
+    }
 }
 
 // The load colours in DESIGN.md.
@@ -80,12 +94,21 @@ impl Range {
 /// as idle, so the other loads set the colour.
 #[must_use]
 pub fn load_colour(load: Load) -> Colour {
+    colour_at(position(load))
+}
+
+/// How far along the line of colours `load` sits, where 0 is idle, 0.5 is busy, and 1 is full.
+fn position(load: Load) -> f32 {
     let gpu = load.gpu.map_or(0.0, |gpu| GPU.scale(gpu));
-    let scaled = CPU.scale(load.cpu).max(gpu).max(MEMORY.scale(load.memory));
-    if scaled < 0.5 {
-        mix(IDLE, BUSY, scaled * 2.0)
+    CPU.scale(load.cpu).max(gpu).max(MEMORY.scale(load.memory))
+}
+
+/// The colour at `position` on the line that [`position`] measures.
+fn colour_at(position: f32) -> Colour {
+    if position < 0.5 {
+        mix(IDLE, BUSY, position * 2.0)
     } else {
-        mix(BUSY, FULL, scaled * 2.0 - 1.0)
+        mix(BUSY, FULL, position * 2.0 - 1.0)
     }
 }
 
@@ -140,6 +163,11 @@ mod tests {
             expected,
         );
         check(Load { memory, ..REST }, expected);
+    }
+
+    #[test]
+    fn a_colour_is_written_as_hex() {
+        assert_eq!(rgb(0x0a, 0, 0xff).to_string(), "#0a00ff");
     }
 
     #[test]
