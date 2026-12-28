@@ -62,7 +62,11 @@ const MEMORY: Range = Range {
 
 impl Range {
     /// Scales a load to 0 at or below the idle end, and to 1 at or above the full end.
+    /// A load that isn't a number scales to 0.
     fn scale(&self, load: f32) -> f32 {
+        if load.is_nan() {
+            return 0.0;
+        }
         ((load - self.idle) / (self.full - self.idle)).clamp(0.0, 1.0)
     }
 }
@@ -71,6 +75,9 @@ impl Range {
 ///
 /// Each load is scaled over its own range, and the highest one sets the colour. The colour runs
 /// in a straight line from idle to busy, which is halfway, and then to full.
+///
+/// A load below 0 counts as 0, and one above 100 counts as 100. One that isn't a number counts
+/// as idle, so a bad reading never turns the lights red.
 #[must_use]
 pub fn load_colour(load: Load) -> Colour {
     let gpu = load.gpu.map_or(0.0, |gpu| GPU.scale(gpu));
@@ -206,6 +213,48 @@ mod tests {
                 ..load
             },
             FULL,
+        );
+    }
+
+    #[test]
+    fn a_load_outside_0_to_100_counts_as_the_nearest_end() {
+        check_each(-1.0, -1.0, -1.0, IDLE);
+        check_each(f32::MIN, f32::MIN, f32::MIN, IDLE);
+        check_each(
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            IDLE,
+        );
+        check_each(101.0, 101.0, 101.0, FULL);
+        check_each(f32::MAX, f32::MAX, f32::MAX, FULL);
+        check_each(f32::INFINITY, f32::INFINITY, f32::INFINITY, FULL);
+    }
+
+    #[test]
+    fn a_load_that_is_not_a_number_counts_as_idle() {
+        let load = Load {
+            cpu: f32::NAN,
+            gpu: Some(f32::NAN),
+            memory: f32::NAN,
+        };
+        check(load, IDLE);
+        check(Load { gpu: None, ..load }, IDLE);
+        check_each(f32::NAN, f32::NAN, f32::NAN, IDLE);
+        check(Load { cpu: 50.0, ..load }, BUSY);
+        check(
+            Load {
+                gpu: Some(50.0),
+                ..load
+            },
+            BUSY,
+        );
+        check(
+            Load {
+                memory: 72.5,
+                ..load
+            },
+            BUSY,
         );
     }
 }
