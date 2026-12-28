@@ -60,7 +60,7 @@ The code is GPL-3.0-or-later.
 ## Pull requests
 
 - **Title:** follow [Conventional Commits](https://www.conventionalcommits.org), in lowercase, such as `feat(engine): fade between colours`.
-- **Description:** say what changed and why, in a few sentences. When the work belongs to a roadmap item, add a line that names it, such as `Roadmap: load-glow`.
+- **Description:** use two sections, `## What changed` and `## Why`. End the first with the checks you ran and what came of them. Keep it under about 200 words, without tables, checkboxes, or inline links, because it becomes the commit message. End with a `Closes: #<number>` or `Refs: #<number>` line for each related issue. When the work belongs to a roadmap item, add a line that names it, such as `Roadmap: load-glow`.
 - **Attribution:** leave agent attribution out of commits, titles, and descriptions. End each comment an agent posts with a line that names the harness and model.
 - **Reviews:** Greptile reviews each pull request once, when it opens. After later commits, comment `@greptileai review` for another. For a second opinion, comment `@coderabbitai review`, or mention `@claude`. None of them reviews Renovate's pull requests unasked, so don't ask.
 - **Findings:** reviews are advisory. Fix each finding, or reply with the reason you didn't.
