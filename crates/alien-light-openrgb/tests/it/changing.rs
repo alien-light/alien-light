@@ -1,0 +1,184 @@
+//! What the client sends to change a device, and what it notices while it waits.
+
+use std::time::{Duration, Instant};
+
+use alien_light_openrgb::{Client, Device, ErrorKind};
+use alien_light_openrgb_fake::{self as fake, FakeServer, Fault, message, sample_devices};
+
+use crate::PATIENT;
+
+const GAP: Duration = Duration::from_millis(200);
+const RED: [u8; 3] = [255, 1, 2];
+const BLUE: [u8; 3] = [3, 4, 255];
+
+fn connect(server: &FakeServer) -> (Client, Vec<Device>) {
+    let mut client = Client::connect(server.port(), PATIENT).unwrap();
+    let devices = client.devices().unwrap();
+    (client, devices)
+}
+
+/// Reads one device that has these modes, each with what it colours.
+fn takes_led_colours(modes: &[(&str, u32)]) -> bool {
+    let known = fake::Device {
+        modes: modes.iter().map(|(name, _)| name.to_string()).collect(),
+        colour_modes: modes.iter().map(|(_, colours)| *colours).collect(),
+        ..fake::Device::default()
+    };
+    let server = FakeServer::start(vec![known], Fault::None);
+    connect(&server).1[0].takes_led_colours
+}
+
+#[test]
+fn only_the_mode_openrgb_would_pick_counts() {
+    for modes in [
+        &[("Direct", 1)][..],
+        &[("Custom", 1)],
+        &[("Rainbow", 0), ("Static", 1), ("Direct", 1)],
+        // OpenRGB passes over a Direct mode that takes no colours.
+        &[("Direct", 0), ("Custom", 1)],
+        &[("Direct", 3), ("Direct", 1), ("Custom", 2)],
+    ] {
+        assert!(takes_led_colours(modes), "{modes:?}");
+    }
+    for modes in [
+        &[][..],
+        &[("Static", 1)],
+        &[("Rainbow", 1)],
+        &[("direct", 1), ("Direct ", 1)],
+        &[("Direct", 0)],
+        &[("Direct", 2)],
+        // OpenRGB picks the first, though the next is per LED.
+        &[("Direct", 2), ("Direct", 1)],
+        &[("Custom", 1), ("Direct", 2)],
+        &[("Direct", 0), ("Custom", 2), ("Static", 1)],
+    ] {
+        assert!(!takes_led_colours(modes), "{modes:?}");
+    }
+}
+
+#[test]
+fn changes_to_one_device_are_never_too_close() {
+    let mut known = sample_devices();
+    known[1] = fake::Device {
+        id: 9,
+        ..known[0].clone()
+    };
+    let server = FakeServer::start(known, Fault::None);
+    let (mut client, devices) = connect(&server);
+    let started = Instant::now();
+    for device in &devices {
+        client.choose_led_mode(device).unwrap();
+    }
+    // Nothing here waits, so the client has to.
+    for colour in [RED, BLUE, RED] {
+        for device in &devices {
+            client.set_colour(device, colour).unwrap();
+        }
+    }
+    // Each device waits for itself alone, so two take no longer than one.
+    assert!(started.elapsed() < GAP * 5, "{:?}", started.elapsed());
+
+    let changes = server.changes();
+    for id in [7, 9] {
+        let own: Vec<_> = changes.iter().filter(|each| each.device == id).collect();
+        let colours: Vec<_> = own.iter().map(|change| change.colour).collect();
+        assert_eq!(colours, [None, Some(RED), Some(BLUE), Some(RED)]);
+        for pair in own.windows(2) {
+            let gap = pair[1].at - pair[0].at;
+            assert!(gap >= GAP, "{gap:?}");
+        }
+    }
+}
+
+#[test]
+fn a_status_other_than_success_is_an_error() {
+    for (status, kind, text) in [
+        (4, ErrorKind::DeviceGone, "the device is gone from OpenRGB"),
+        (
+            5,
+            ErrorKind::Refused,
+            "OpenRGB refused a change, with status 5",
+        ),
+        (
+            1,
+            ErrorKind::Refused,
+            "OpenRGB refused a change, with status 1",
+        ),
+    ] {
+        for refused in [1100, 1050] {
+            let server = FakeServer::start(
+                sample_devices(),
+                Fault::Refused {
+                    device: 7,
+                    kind: refused,
+                    status,
+                },
+            );
+            let (mut client, devices) = connect(&server);
+            let result = client.choose_led_mode(&devices[0]);
+            let result = result.and_then(|()| client.set_colour(&devices[0], RED));
+            let error = result.unwrap_err();
+            assert_eq!((error.kind(), error.to_string()), (kind, text.to_owned()));
+        }
+    }
+}
+
+#[test]
+fn waiting_notices_a_changed_list() {
+    // The fake server says the list changed before each list too, and that isn't news.
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let (mut client, _) = connect(&server);
+    client.wait(Duration::from_millis(100)).unwrap();
+    drop(client);
+
+    let changed = Fault::Unasked(1100, message(0, 100, &[]));
+    let server = FakeServer::start(sample_devices(), changed);
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    let error = client.wait(Duration::from_millis(100)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ListChanged);
+    assert_eq!(error.to_string(), "OpenRGB's list of devices changed");
+    // The devices still there can still be changed.
+    client.set_colour(&devices[0], BLUE).unwrap();
+}
+
+#[test]
+fn a_change_lost_to_a_changed_list_says_so() {
+    // OpenRGB drops the changes it hasn't dealt with when the list changes.
+    let server = FakeServer::start(sample_devices(), Fault::Dropped(1050));
+    let mut client = Client::connect(server.port(), Duration::from_millis(300)).unwrap();
+    let devices = client.devices().unwrap();
+    client.choose_led_mode(&devices[0]).unwrap();
+    let error = client.set_colour(&devices[0], RED).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ListChanged);
+}
+
+#[test]
+fn waiting_notices_a_closed_connection() {
+    let acknowledged = message(7, 10, &[1100_u32.to_le_bytes(), [0; 4]].concat());
+    let server = FakeServer::start(sample_devices(), Fault::Raw(1100, acknowledged));
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    let error = client.wait(PATIENT).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Disconnected);
+}
+
+#[test]
+fn unasked_messages_can_add_up_to_any_size() {
+    let news = message(7, 1150, &vec![0; 3 * 1024 * 1024]).repeat(3);
+    let server = FakeServer::start(sample_devices(), Fault::Unasked(1100, news));
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    // The first wait can end before all 9 MiB have arrived. The next change reads the rest.
+    client.wait(Duration::from_millis(100)).unwrap();
+    client.set_colour(&devices[0], RED).unwrap();
+
+    // One that's too big on its own is still an error, going by the size it claims.
+    let mut claim = message(7, 1150, &[]);
+    claim[12..].copy_from_slice(&(8 * 1024 * 1024_u32 + 1).to_le_bytes());
+    let server = FakeServer::start(sample_devices(), Fault::Unasked(1100, claim));
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    let error = client.wait(PATIENT).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Damaged);
+}

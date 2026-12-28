@@ -9,9 +9,14 @@ use alien_light_openrgb_fake::{FakeServer, Fault, message, sample_devices};
 
 /// Sends one message to the fake server, and returns everything it sends back.
 fn exchange(kind: u32, payload: &[u8]) -> Vec<u8> {
+    send(&message(0, kind, payload))
+}
+
+/// Sends these bytes to the fake server, and returns everything it sends back.
+fn send(bytes: &[u8]) -> Vec<u8> {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
-    stream.write_all(&message(0, kind, payload)).unwrap();
+    stream.write_all(bytes).unwrap();
     stream.shutdown(std::net::Shutdown::Write).unwrap();
     let mut answer = Vec::new();
     // A fake server that has failed can reset the connection. Dropping it reports why.
@@ -33,14 +38,9 @@ fn the_version_reply_comes_with_a_name_and_an_acknowledgement() {
 /// Checks that the fake server fails a test that sends this message to the hub.
 #[track_caller]
 fn check_rejected(kind: u32, payload: &[u8], reason: &str) {
-    let sent = std::panic::catch_unwind(|| {
-        let server = FakeServer::start(sample_devices(), Fault::None);
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
-        // Choosing the mode first leaves the colours' own contents as the only thing wrong.
-        let mode = message(7, 1100, &[]);
-        let sent = [mode, message(7, kind, payload)].concat();
-        stream.write_all(&sent).unwrap();
-    });
+    // Choosing the mode first leaves the colours' own contents as the only thing wrong.
+    let bytes = [message(7, 1100, &[]), message(7, kind, payload)].concat();
+    let sent = std::panic::catch_unwind(|| send(&bytes));
     let error = sent.expect_err(reason);
     let text = error.downcast_ref::<String>().cloned();
     let text = text.or(error.downcast_ref::<&str>().map(ToString::to_string));
@@ -88,9 +88,7 @@ fn colours_that_openrgb_would_misread_fail_the_test() {
 #[test]
 #[should_panic(expected = "the per-LED mode should be chosen before")]
 fn a_colour_before_the_mode_fails_the_test() {
-    let server = FakeServer::start(sample_devices(), Fault::None);
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
-    stream.write_all(&message(7, 1050, &[0; 10])).unwrap();
+    send(&message(7, 1050, &[0; 10]));
 }
 
 #[test]

@@ -19,6 +19,9 @@ pub struct Device {
     pub active_mode: Option<usize>,
     /// The names of its modes.
     pub modes: Vec<String>,
+    /// Whether [`Client::choose_led_mode`](crate::Client::choose_led_mode) would put it in a mode
+    /// that takes a colour for each LED, and that OpenRGB names Direct or Custom.
+    pub takes_led_colours: bool,
     /// Its zones.
     pub zones: Vec<Zone>,
     /// How many LEDs it has.
@@ -36,7 +39,7 @@ pub struct Zone {
 }
 
 // The layout comes from `RGBController/RGBController.cpp` in OpenRGB at `release_1.1`, commit
-// 8e16de27. There, `GetModeDescriptionData` and `GetLEDDescriptionData` write `value` only below
+// 8e16de27, and `takes_led_colours` follows `SetCustomMode` there. In that file, `GetModeDescriptionData` and `GetLEDDescriptionData` write `value` only below
 // protocol 6, so nothing here reads one.
 impl Device {
     /// Reads the details OpenRGB sent for the device `id`.
@@ -60,6 +63,8 @@ impl Device {
         let active_mode = usize::try_from(active_mode)
             .ok()
             .filter(|&place| place < modes.len());
+        let takes_led_colours = takes_led_colours(&modes);
+        let modes = modes.into_iter().map(|(name, _)| name).collect();
         let zone_count = fields.u16()?;
         let zones = read_each(zone_count, || Zone::read(&mut fields))?;
 
@@ -85,6 +90,7 @@ impl Device {
             description,
             active_mode,
             modes,
+            takes_led_colours,
             zones,
             led_count,
         })
@@ -121,14 +127,32 @@ fn read_each<T>(count: u16, mut read: impl FnMut() -> Result<T, Error>) -> Resul
     Ok(items)
 }
 
-/// Reads a mode, and returns its name.
-fn read_mode(fields: &mut Fields<'_>) -> Result<String, Error> {
+/// Whether the mode OpenRGB would pick for a colour on each LED is one that takes them.
+///
+/// OpenRGB picks the first mode with the first of these names that has one. It passes over a mode
+/// that takes no colours, but not one that treats them in its own way.
+fn takes_led_colours(modes: &[(String, u32)]) -> bool {
+    let picked = ["Direct", "Custom", "Static"].iter().find_map(|wanted| {
+        modes.iter().find(|(name, colours)| {
+            name == wanted && [COLOURS_PER_LED, COLOURS_MODE_SPECIFIC].contains(colours)
+        })
+    });
+    picked.is_some_and(|(name, colours)| name != "Static" && *colours == COLOURS_PER_LED)
+}
+
+/// What a mode colours, from `RGBController/RGBControllerInterface.h`.
+const COLOURS_PER_LED: u32 = 1;
+const COLOURS_MODE_SPECIFIC: u32 = 2;
+
+/// Reads a mode, and returns its name and what it colours.
+fn read_mode(fields: &mut Fields<'_>) -> Result<(String, u32), Error> {
     let name = fields.text()?;
-    // The flags, and the ranges and values of the speed, brightness, direction, and colours.
-    fields.skip_u32s(11)?;
+    // The flags, and the ranges and values of the speed, brightness, and direction.
+    fields.skip_u32s(10)?;
+    let colours = fields.u32()?;
     let colour_count = fields.u16()?;
     fields.skip_u32s(colour_count.into())?;
-    Ok(name)
+    Ok((name, colours))
 }
 
 /// Reads past a map of where a zone's LEDs are.

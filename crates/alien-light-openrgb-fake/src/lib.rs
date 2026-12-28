@@ -42,6 +42,8 @@ pub enum Fault {
     Raw(u32, Vec<u8>),
     /// It sends these bytes, which nobody asked for, after each answer to this message.
     Unasked(u32, Vec<u8>),
+    /// The list changes before it deals with this message, so it says that and nothing else.
+    Dropped(u32),
     /// It acknowledges message `kind` for this device with a status that isn't success.
     Refused { device: u32, kind: u32, status: u32 },
 }
@@ -160,6 +162,7 @@ fn serve(mut stream: TcpStream, devices: &[Device], fault: &Fault, changes: &Mut
                 answering = false;
                 answer.clone_from(bytes);
             }
+            Fault::Dropped(dropped) if *dropped == kind => answer = message(0, 100, &[]),
             Fault::Unasked(after, bytes) if *after == kind => answer.extend(bytes),
             _ => {}
         }
