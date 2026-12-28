@@ -1,4 +1,4 @@
-//! A fake OpenRGB server, so no test reaches real lights.
+//! A fake OpenRGB server, which keeps tests away from real lights.
 //!
 //! It listens on this computer, at a free port the system picks. It answers the four messages
 //! Alien Light sends as OpenRGB 1.1 does, and fails the test if it gets any other.

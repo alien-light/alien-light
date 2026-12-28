@@ -1,4 +1,4 @@
-//! A small client that asks OpenRGB which lights it knows.
+//! A small client that lists the lights OpenRGB has found.
 //!
 //! It speaks version 6 of OpenRGB's network protocol, which OpenRGB 1.0 and later speak. It only
 //! reads. It can ask for the protocol version, the device list, and one device's details, and it
