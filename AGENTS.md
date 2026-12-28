@@ -10,8 +10,8 @@ This file holds the facts every change needs. It doesn't say how to plan or carr
 - **[REVIEW.md](REVIEW.md):** what a review flags.
 - **[DESIGN.md](DESIGN.md):** how things look and read.
 - **`crates/alien-light/`:** the engine as a library, which turns hardware load into one colour. It only does sums, with no I/O. A thin program over it is planned.
-- **`crates/alien-light-openrgb/`:** the client that asks OpenRGB which lights it knows. It only reads. It depends on nothing else here, apart from the stand-in for its tests.
-- **`crates/alien-light-openrgb-stand-in/`:** a stand-in OpenRGB server for tests. It fails a test that sends a message it doesn't allow.
+- **`crates/alien-light-openrgb/`:** the client that asks OpenRGB which lights it knows. It only reads. It depends on nothing else here, apart from the fake server for its tests.
+- **`crates/alien-light-openrgb-fake/`:** a fake OpenRGB server for tests. It fails a test that sends a message it doesn't allow.
 - **`assets/logo/`:** (planned) the logo. Edit the source files there, and never the ones under `export/`.
 
 The website is in [alien-light/website](https://github.com/alien-light/website).

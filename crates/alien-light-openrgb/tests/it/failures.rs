@@ -8,14 +8,14 @@ use std::{
 };
 
 use alien_light_openrgb::{Device, Error, ErrorKind, devices};
-use alien_light_openrgb_stand_in::{Fault, StandIn, describe, message, sample_devices};
+use alien_light_openrgb_fake::{FakeServer, Fault, describe, message, sample_devices};
 use proptest::prelude::*;
 
 use crate::PATIENT;
 
 #[track_caller]
 fn check(fault: Fault, expected: ErrorKind) {
-    let server = StandIn::start(sample_devices(), fault.clone());
+    let server = FakeServer::start(sample_devices(), fault.clone());
     let error = devices(server.port(), PATIENT).unwrap_err();
     assert_eq!(error.kind(), expected, "{fault:?}: {error}");
 }
@@ -26,7 +26,7 @@ fn read_details(details: &[u8]) -> Result<Vec<Device>, Error> {
     let answer = [message(7, 1, details), acknowledged].concat();
     let mut known = sample_devices();
     known.truncate(1);
-    let server = StandIn::start(known, Fault::Raw(1, answer));
+    let server = FakeServer::start(known, Fault::Raw(1, answer));
     devices(server.port(), PATIENT)
 }
 
@@ -54,14 +54,14 @@ fn a_version_before_6_is_too_old() {
 
 #[test]
 fn a_later_version_still_speaks_6() {
-    let server = StandIn::start(sample_devices(), Fault::Version(7));
+    let server = FakeServer::start(sample_devices(), Fault::Version(7));
     assert_eq!(devices(server.port(), PATIENT).unwrap().len(), 2);
 }
 
 #[test]
 fn silence_after_any_request_is_a_timeout() {
     for kind in [40, 0, 1] {
-        let server = StandIn::start(sample_devices(), Fault::Silent(kind));
+        let server = FakeServer::start(sample_devices(), Fault::Silent(kind));
         let started = Instant::now();
         let error = devices(server.port(), Duration::from_millis(200)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Timeout, "message {kind}: {error}");
@@ -181,7 +181,7 @@ proptest! {
         // A header with one byte changed, then noise. The rest of the replies never come.
         let mut answer = message(0, kind, &noise);
         answer[place] = byte;
-        let server = StandIn::start(sample_devices(), Fault::Raw(kind, answer));
+        let server = FakeServer::start(sample_devices(), Fault::Raw(kind, answer));
         let error = devices(server.port(), PATIENT).unwrap_err();
         prop_assert!(
             matches!(

@@ -1,4 +1,4 @@
-//! Runs the client against a stand-in OpenRGB server.
+//! Runs the client against a fake OpenRGB server.
 
 mod failures;
 mod listing;

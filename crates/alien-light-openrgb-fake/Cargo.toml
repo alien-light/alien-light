@@ -1,7 +1,7 @@
 [package]
-name = "alien-light-openrgb-stand-in"
+name = "alien-light-openrgb-fake"
 version = "0.0.0"
-description = "A stand-in OpenRGB server, so no test reaches real lights"
+description = "A fake OpenRGB server, so no test reaches real lights"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

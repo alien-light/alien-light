@@ -1,12 +1,12 @@
 //! What the client reads when OpenRGB behaves.
 
 use alien_light_openrgb::{Device, devices};
-use alien_light_openrgb_stand_in::{self as stand_in, Fault, StandIn, sample_devices};
+use alien_light_openrgb_fake::{self as fake, FakeServer, Fault, sample_devices};
 
 use crate::PATIENT;
 
-fn list(known: Vec<stand_in::Device>, fault: Fault) -> Vec<Device> {
-    let server = StandIn::start(known, fault);
+fn list(known: Vec<fake::Device>, fault: Fault) -> Vec<Device> {
+    let server = FakeServer::start(known, fault);
     devices(server.port(), PATIENT).unwrap()
 }
 

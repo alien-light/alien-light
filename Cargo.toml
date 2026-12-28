@@ -14,7 +14,7 @@ publish = false
 # Each dependency's version, declared once with no features. A member asks for the features
 # it uses.
 [workspace.dependencies]
-alien-light-openrgb-stand-in = { path = "crates/alien-light-openrgb-stand-in" }
+alien-light-openrgb-fake = { path = "crates/alien-light-openrgb-fake" }
 proptest = "1.12.0"
 thiserror = "2.0.21"
 

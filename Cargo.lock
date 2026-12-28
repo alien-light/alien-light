@@ -10,13 +10,13 @@ version = "0.0.0"
 name = "alien-light-openrgb"
 version = "0.0.0"
 dependencies = [
- "alien-light-openrgb-stand-in",
+ "alien-light-openrgb-fake",
  "proptest",
  "thiserror",
 ]
 
 [[package]]
-name = "alien-light-openrgb-stand-in"
+name = "alien-light-openrgb-fake"
 version = "0.0.0"
 
 [[package]]

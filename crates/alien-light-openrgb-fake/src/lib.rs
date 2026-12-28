@@ -1,4 +1,4 @@
-//! A stand-in OpenRGB server, so no test reaches real lights.
+//! A fake OpenRGB server, so no test reaches real lights.
 //!
 //! It listens on this computer, at a free port the system picks. It answers the four messages
 //! Alien Light sends as OpenRGB 1.1 does, and fails the test if it gets any other.
@@ -24,7 +24,7 @@ const PROTOCOL_VERSION: u32 = 6;
 /// How long a client can say nothing before its test fails.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// What the stand-in does wrong, by the number of the message it does it for.
+/// What the fake server does wrong, by the number of the message it does it for.
 #[derive(Clone, Debug)]
 pub enum Fault {
     /// It behaves as OpenRGB 1.1 does.
@@ -39,17 +39,17 @@ pub enum Fault {
     Raw(u32, Vec<u8>),
 }
 
-/// A running stand-in server, which stops when it's dropped.
+/// A running fake server, which stops when it's dropped.
 ///
 /// Close the client's connection before then, because dropping this waits for the client.
 #[derive(Debug)]
-pub struct StandIn {
+pub struct FakeServer {
     port: u16,
     stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl StandIn {
+impl FakeServer {
     /// Starts a server that knows `devices`.
     ///
     /// # Panics
@@ -85,7 +85,7 @@ impl StandIn {
     }
 }
 
-impl Drop for StandIn {
+impl Drop for FakeServer {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::SeqCst);
         // Wakes the thread if it's waiting for a client. It has already stopped if this fails.
@@ -176,7 +176,7 @@ fn answer(
             );
             let mut answer = message(0, 40, &version.to_le_bytes());
             if version >= 6 {
-                answer.extend(message(0, 51, b"Stand-in\0"));
+                answer.extend(message(0, 51, b"Fake\0"));
             }
             answer
         }
@@ -208,7 +208,7 @@ fn answer(
                 .map(|known| message(device, 1, &describe(known)))
                 .unwrap_or_default()
         }
-        _ => panic!("the stand-in got message {kind}, which isn't one of the four it allows"),
+        _ => panic!("the fake server got message {kind}, which isn't one of the four it allows"),
     };
     if version >= 6 {
         // OpenRGB 1.1 reports success even for a device that's gone.
