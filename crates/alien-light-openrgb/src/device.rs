@@ -3,7 +3,7 @@ use crate::{
     fields::Fields,
 };
 
-/// A device that OpenRGB knows.
+/// A device that OpenRGB has found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Device {

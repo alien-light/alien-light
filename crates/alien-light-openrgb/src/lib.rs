@@ -27,7 +27,7 @@ use connection::Connection;
 pub use device::{Device, Zone};
 pub use error::{Error, ErrorKind};
 
-/// Lists the devices that the OpenRGB on this computer knows, in its order.
+/// Lists the devices that OpenRGB has found on this computer, in the order it gives them.
 ///
 /// `timeout` limits how long it waits to connect, and then for each reply. A device that's
 /// removed while the list is read is left out.

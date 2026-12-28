@@ -1,9 +1,9 @@
-//! The devices a fake server knows, and how OpenRGB 1.1 describes one.
+//! The devices a fake server lists, and how OpenRGB 1.1 describes one.
 
 /// Fills each number that Alien Light reads past, so reading one by mistake shows.
 const UNUSED: u32 = 0xa5a5_a5a5;
 
-/// A device the fake server knows.
+/// A device the fake server lists.
 #[derive(Clone, Debug, Default)]
 pub struct Device {
     /// The ID that stays the same when the list changes.

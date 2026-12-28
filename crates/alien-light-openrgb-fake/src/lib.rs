@@ -50,7 +50,7 @@ pub struct FakeServer {
 }
 
 impl FakeServer {
-    /// Starts a server that knows `devices`.
+    /// Starts a server that lists `devices`.
     ///
     /// # Panics
     ///
