@@ -77,7 +77,7 @@ impl Range {
 /// in a straight line from idle to busy, which is halfway, and then to full.
 ///
 /// A load below 0 counts as 0, and one above 100 counts as 100. One that isn't a number counts
-/// as idle, so a bad reading never turns the lights red.
+/// as idle, so the other loads set the colour.
 #[must_use]
 pub fn load_colour(load: Load) -> Colour {
     let gpu = load.gpu.map_or(0.0, |gpu| GPU.scale(gpu));
