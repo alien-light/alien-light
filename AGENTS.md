@@ -52,7 +52,6 @@ A wrong command can damage a device for good.
 The code is GPL-3.0-or-later.
 
 - **Add only dependencies whose licence fits GPL-3.0.** MIT, BSD, Apache-2.0, and GPL-2.0-or-later do, and GPL-2.0-only doesn't. `just deny` checks this, so extend the list in `deny.toml` only for a licence that fits, and say why there.
-- **Never copy code from rustedcolor, `openrgb`, or `openrgb2`.** Their licences don't fit.
 - **When you port code, keep its copyright notice and name its source** in the file.
 - **Write a vendor's name as plain text only.** Never use its logo or brand colours.
 
