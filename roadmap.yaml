@@ -1,0 +1,155 @@
+# The roadmap, which alien-light.com draws as a timeline.
+#
+# id         Never changes. A pull request names it in its description: `Roadmap: load-glow`.
+# title      What you'll notice when it's done.
+# why        The reason to do it.
+# when       now, next, later, done, or dropped.
+# done-when  How you'll know it's finished. A later item can leave it out.
+# finished   When it was done or dropped, for items from before this repository. Merged pull
+#            requests date the rest.
+#
+# Within now, next, and later, the items are in the order they're planned.
+
+# Before this repository
+
+- id: first-plan
+  title: The first architecture plan
+  why: It set out the idea of lighting that shows how hard a PC is working
+  when: done
+  finished: 2026-09-13
+
+- id: chrome-logo
+  title: The chrome alien logo, with eyes from red to blue
+  why: The eyes carry the project's two ends, busy and calm
+  when: done
+  finished: 2026-11-27
+
+- id: plugin-testing
+  title: Testing two existing OpenRGB plugins
+  why: Hardware Sync and 3D Spatial already do part of this, so find out what they leave to build
+  when: done
+  finished: 2026-12-27
+  done-when: There's a written list of what they leave to build, or a decision to use them instead
+
+- id: logo-page
+  title: alien-light.com shows the alien head above a PC, in 3D
+  why: The project needs a home before it needs a manual
+  when: done
+  finished: 2026-12-28
+  done-when: The page is live, still shows a picture without JavaScript or 3D graphics, and makes no third-party requests
+
+# Next
+
+- id: load-glow
+  title: The case glows with load
+  why: The smallest thing worth leaving on
+  when: next
+  done-when: Idle is blue and full load is red, for a whole evening
+
+- id: load-rises
+  title: Load rises through the case
+  why: Light that knows where each LED sits is what the plugins don't offer from hardware load
+  when: next
+  done-when: A file names each part, such as the top fan's inner ring, and gives each LED a position. Load climbs from the bottom of the case to the top
+
+- id: screen-light
+  title: Light that follows the screen
+  why: The monitor's colours spread across the lights around it. The image is reduced to a small grid of colours and never stored
+  when: next
+  done-when: A video plays, and each light matches the part of the screen nearest to it
+
+- id: playbook-trial
+  title: Find the way of working that suits this project
+  why: Compare three heelr playbooks and no playbook on the same work, instead of guessing
+  when: next
+  done-when: The practices that helped on two slices are in AGENTS.md, REVIEW.md, or DESIGN.md
+
+- id: roadmap-page
+  title: This roadmap on alien-light.com
+  why: Anyone can see what's done, what's under way, and what's planned
+  when: next
+  done-when: A timeline shows every item, and an open pull request moves its item to now
+
+- id: daily-use
+  title: Two weeks of daily use
+  why: It's only worth growing if it's still running after two weeks
+  when: next
+  done-when: Two weeks have passed, and there's a decision to build on or to stop
+
+# Later
+
+- id: studio
+  title: Studio, for laying out the case in 3D
+  why: Dragging a fan to where it sits beats typing its position into a file
+  when: later
+  done-when: You can open the positions file, move and turn each part, see the colours live, and save
+
+- id: agent-manual
+  title: A manual for agents, from `alien-light --skill`
+  why: An agent can set up and check Alien Light without a person explaining it
+  when: later
+  done-when: An agent given only the manual lists the devices and corrects a mistake in a positions file
+
+- id: part-models
+  title: Agents can model your hardware in Blender
+  why: Nobody has every fan and case, so make adding one easy
+  when: later
+  done-when: An agent follows the guide to model a part it hasn't seen, and the part's owner agrees it matches
+
+- id: home-assistant
+  title: Work with Home Assistant
+  why: The room and the PC could share a mood
+  when: later
+
+- id: first-driver
+  title: The first driver of our own, for Lian Li SL-Infinity fans
+  why: Take over one device at a time from OpenRGB, each tested by two owners before it's trusted
+  when: later
+  done-when: A second owner has passed the hardware test, and OpenRGB no longer drives the fans
+
+- id: openrgb-server
+  title: Our own OpenRGB server, for hardware we've tested
+  why: Other lighting apps could use our tested drivers, and you wouldn't need OpenRGB for those devices
+  when: later
+  done-when: An app made for OpenRGB finds the fans through Alien Light and changes their colour
+
+- id: web-demo
+  title: Try it in a browser
+  why: See what Alien Light does without installing it or owning any lights
+  when: later
+  done-when: A page on alien-light.com shows a case that answers to a load slider
+
+- id: voxel-case
+  title: A case made of light
+  why: A 3D grid of LEDs could show the scene itself. Still undecided
+  when: later
+
+- id: portal
+  title: A page that shows how the project is going, with opt-in usage counts
+  why: Know which systems people run before dropping support for one
+  when: later
+
+- id: scenario-tests
+  title: Tests written as plain scenarios
+  why: One wording that people review and the code is checked against
+  when: later
+
+# Dropped
+
+- id: dotnet-spikes
+  title: Two .NET experiments, on Native AOT and Avalonia
+  why: The engine is Rust, so that one engine can also run in a browser
+  when: dropped
+  finished: 2026-12-27
+
+- id: separate-daemon
+  title: A separate service that reads the hardware
+  why: Reading load needs no admin rights
+  when: dropped
+  finished: 2026-12-27
+
+- id: own-skills
+  title: Our own agent skills, evals, and roles
+  why: heelr's playbooks replace them
+  when: dropped
+  finished: 2026-12-27

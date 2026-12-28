@@ -1,0 +1,4 @@
+# Skip crate versions published in the last seven days, so most malicious releases are caught
+# before Cargo picks them.
+[registry]
+global-min-publish-age = "7 days"

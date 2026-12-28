@@ -1,0 +1,6 @@
+# A test fails by panicking, so it can index, unwrap, and expect. The crates that read untrusted
+# input turn these lints on.
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true

@@ -1,0 +1,4 @@
+{
+  "public": true,
+  "checks": [["just", "verify"]]
+}

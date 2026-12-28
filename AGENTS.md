@@ -1,0 +1,72 @@
+# Agent instructions
+
+Alien Light makes a PC's lighting follow what the PC is doing. One engine works out the colour at each point of a 3D scene, and hardware load is its first light source. The engine sends those colours to the lights through [OpenRGB](https://openrgb.org).
+
+This file holds the facts every change needs. It doesn't say how to plan or carry out work, because the project is still comparing ways to do that.
+
+## Layout
+
+- **[roadmap.yaml](roadmap.yaml):** what's done, planned, and dropped. Only the maintainer changes an item's `when`.
+- **[REVIEW.md](REVIEW.md):** what a review flags.
+- **[DESIGN.md](DESIGN.md):** how things look and read.
+- **`crates/alien-light/`:** (planned) the engine as a library, with a thin program over it.
+- **`crates/alien-light-openrgb/`:** (planned) the client that talks to OpenRGB. It depends on nothing else here.
+- **`assets/logo/`:** (planned) the logo. Edit the source files there, and never the ones under `export/`.
+
+The website is in [alien-light/website](https://github.com/alien-light/website).
+
+When you add or move a top-level folder, update this list in the same pull request.
+
+Name a YAML file `.yaml`, never `.yml`, unless a tool accepts only `.yml`.
+
+## Commands
+
+Run every check through the `justfile`'s recipes, never Cargo directly, so it runs the same way on every machine and in CI.
+
+- **`just verify`:** every check a change must pass, which are formatting, `cargo audit`, `cargo deny`, Clippy, and the tests.
+- **`just format`:** formats the code.
+- **`just install-tools`:** installs the tools the checks need, apart from `just` itself.
+
+There's no crate yet, so `just verify` can't pass and CI doesn't run it. The change that adds the first crate adds `Cargo.lock` and that CI workflow too, and removes this paragraph.
+
+## Rust
+
+Before you write or change Rust, load the `follow-rust-opinions` skill. Without that skill, read [the Awesome Humans of Rust conventions](https://awesome-humans.net/rust/llms-simon-mckenna.txt), and each opinion it links that covers your change. Follow both the cited opinions and the house opinions of the `simon-mckenna` profile, which this repository uses. Where this repository's rules differ, they win. So far, two do:
+
+- **Automation is in the `justfile`,** not in an `xtask` crate.
+- **The code is a workspace from the start,** though it's small, because the crates that read untrusted input need stricter lints than the rest.
+
+Alien Light runs on Linux and Windows. Don't call a shell from Rust code, don't build a path by joining strings, and keep each platform difference in the one module that owns it.
+
+## Hardware
+
+A wrong command can damage a device for good.
+
+- **Never send anything to real lights.** Test against a stand-in OpenRGB server. The maintainer runs the tests on real hardware.
+- **Treat what OpenRGB and every device report as untrusted input.** Each crate that reads it turns on the stricter lints in the conventions' security opinion.
+- **A driver talks only to the exact models it names.** It never probes for a device, and never writes to a device's saved memory or firmware.
+
+## Privacy
+
+- **Collect no personal data,** and send nothing over the internet unless the user has turned it on.
+- **Log each internet request in full,** so the user can see what was sent.
+
+## Licence
+
+The code is GPL-3.0-or-later.
+
+- **Add only dependencies whose licence fits GPL-3.0.** MIT, BSD, Apache-2.0, and GPL-2.0-or-later do, and GPL-2.0-only doesn't. `just deny` checks this, so extend the list in `deny.toml` only for a licence that fits, and say why there.
+- **When you port code, keep its copyright notice and name its source** in the file.
+- **Write a vendor's name as plain text only.** Never use its logo or brand colours.
+
+## Pull requests
+
+- **Before you open one:** run `just verify`, and read your change against [REVIEW.md](REVIEW.md).
+- **Title:** follow [Conventional Commits](https://www.conventionalcommits.org), in lowercase, such as `feat(engine): fade between colours`.
+- **Description:** use two sections, `## What changed` and `## Why`. End the first with the checks you ran and what came of them. Keep it under about 200 words, without tables, checkboxes, or inline links, because it becomes the commit message. End with a `Closes: #<number>` or `Refs: #<number>` line for each related issue. When the work belongs to a roadmap item, add a line that names it, such as `Roadmap: load-glow`.
+- **Attribution:** leave agent attribution out of commits, titles, and descriptions. End each comment an agent posts with a line that names the harness and model.
+- **Reviews:** Greptile reviews each pull request once, when it opens. After later commits, comment `@greptileai review` for another. For a second opinion, comment `@coderabbitai review`, or mention `@claude`. None of them reviews Renovate's pull requests unasked, so don't ask.
+- **Findings:** reviews are advisory. Fix each finding, or reply with the reason you didn't.
+- **Merging:** the maintainer merges.
+
+Write everything in Australian English, in short, plain sentences.
