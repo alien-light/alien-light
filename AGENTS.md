@@ -61,6 +61,7 @@ The code is GPL-3.0-or-later.
 
 ## Pull requests
 
+- **Before you open one:** run `just verify`, and read your change against [REVIEW.md](REVIEW.md).
 - **Title:** follow [Conventional Commits](https://www.conventionalcommits.org), in lowercase, such as `feat(engine): fade between colours`.
 - **Description:** use two sections, `## What changed` and `## Why`. End the first with the checks you ran and what came of them. Keep it under about 200 words, without tables, checkboxes, or inline links, because it becomes the commit message. End with a `Closes: #<number>` or `Refs: #<number>` line for each related issue. When the work belongs to a roadmap item, add a line that names it, such as `Roadmap: load-glow`.
 - **Attribution:** leave agent attribution out of commits, titles, and descriptions. End each comment an agent posts with a line that names the harness and model.
