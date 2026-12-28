@@ -1,4 +1,5 @@
-//! The `alien-light` program, which shows what Alien Light can see from a terminal.
+//! The `alien-light` program, which shows what Alien Light can see from a terminal, and makes the
+//! devices you name follow the load.
 //!
 //! The names it prints come from outside, so it treats them as untrusted.
 #![warn(
@@ -14,6 +15,7 @@
 mod devices;
 mod load;
 mod meter;
+mod run;
 mod untrusted;
 
 use std::io::{self, Write};
@@ -34,13 +36,16 @@ fn main() -> Result<()> {
         }
         Some(("load", arguments)) => load::once(arguments.get_flag("json"))?,
         Some(("run", arguments)) => {
-            if !arguments.get_flag("dry-run") {
-                bail!(
-                    "Changing your devices isn't built yet, so nothing has changed. Add --dry-run \
-                     to see the colours that would be sent."
-                );
+            let out = io::stdout().lock();
+            if arguments.get_flag("dry-run") {
+                return printed(load::dry_run(out)?);
             }
-            return printed(load::dry_run(io::stdout().lock())?);
+            let port = arguments
+                .get_one("port")
+                .context("--port should have a default")?;
+            let names = arguments.get_many("device").unwrap_or_default();
+            let names: Vec<&String> = names.collect();
+            return printed(run::run(*port, &names, out)?);
         }
         _ => bail!("this command isn't built yet"),
     };
@@ -65,7 +70,7 @@ fn cli() -> Command {
         .help("Print JSON, for a script or an agent");
     let devices = Command::new("devices")
         .about("List the devices OpenRGB has found, without changing them")
-        .args([port, json.clone()]);
+        .args([port.clone(), json.clone()]);
     let load = Command::new("load")
         .about("Show how hard the PC is working, and the colour that gives")
         .arg(json);
@@ -73,9 +78,15 @@ fn cli() -> Command {
         .long("dry-run")
         .action(ArgAction::SetTrue)
         .help("Print each colour that would be sent, and send nothing");
+    let device = Arg::new("device")
+        .long("device")
+        .value_name("NAME")
+        .action(ArgAction::Append)
+        .conflicts_with("dry-run")
+        .help("A device to change, by its exact name in `alien-light devices`. Repeat it for more");
     let run = Command::new("run")
-        .about("Make your devices follow the load. Only --dry-run is built so far")
-        .arg(dry_run);
+        .about("Make the devices you name follow the load, until you press Ctrl+C")
+        .args([device, port, dry_run]);
     Command::new("alien-light")
         .about("Makes a PC's lighting follow what the PC is doing")
         .subcommand_required(true)

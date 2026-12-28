@@ -39,7 +39,8 @@ impl fmt::Display for Colour {
 }
 
 // The load colours in DESIGN.md.
-const IDLE: Colour = Colour {
+/// The colour that shows an idle PC.
+pub const IDLE: Colour = Colour {
     red: 0x2a,
     green: 0x5c,
     blue: 0xff,
