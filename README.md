@@ -6,13 +6,13 @@ Alien Light makes a PC's lighting follow what the PC is doing. One engine works 
 
 It's in early development, and there's nothing to install yet. [roadmap.yaml](roadmap.yaml) says what's done and what's planned. It's built with the help of [Awesome Humans](https://awesome-humans.net) and [Heelr](https://heelr.dev).
 
-## Work on it
-
-[AGENTS.md](AGENTS.md) has the layout, the commands, and the rules for a change, for people as well as agents. [DESIGN.md](DESIGN.md) says how things look and read.
-
 ## Kudos
 
 Thank you to the developers of [OpenRGB](https://openrgb.org), and everyone who has contributed to it.
+
+## Work on it
+
+[AGENTS.md](AGENTS.md) has the layout, the commands, and the rules for a change, for people as well as agents. [DESIGN.md](DESIGN.md) says how things look and read.
 
 ## Licence
 
