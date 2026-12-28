@@ -1,0 +1,140 @@
+use crate::{
+    error::{Error, Repr},
+    fields::Fields,
+};
+
+/// A device that OpenRGB knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Device {
+    /// OpenRGB's ID for it, which stays the same until OpenRGB restarts.
+    pub id: u32,
+    /// Its name.
+    pub name: String,
+    /// Who made it.
+    pub vendor: String,
+    /// What it is.
+    pub description: String,
+    /// The place in `modes` of the mode it's in, or `None` if OpenRGB gave one that isn't there.
+    pub active_mode: Option<usize>,
+    /// The names of its modes.
+    pub modes: Vec<String>,
+    /// Its zones.
+    pub zones: Vec<Zone>,
+    /// How many LEDs it has.
+    pub led_count: u16,
+}
+
+/// A part of a device, such as one ring of a fan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Zone {
+    /// Its name.
+    pub name: String,
+    /// How many LEDs it has.
+    pub led_count: u32,
+}
+
+impl Device {
+    /// Reads the details OpenRGB sent for the device `id`.
+    pub(crate) fn read(id: u32, details: &[u8]) -> Result<Self, Error> {
+        let mut fields = Fields::new(details);
+        if usize::try_from(fields.u32()?) != Ok(details.len()) {
+            return Err(Repr::Damaged("a device gives the wrong size").into());
+        }
+        fields.skip_u32s(1)?; // The type.
+        let name = fields.text()?;
+        let vendor = fields.text()?;
+        let description = fields.text()?;
+        fields.skip_text()?; // The firmware's version.
+        // The serial number and the location identify a person's hardware, so keep neither.
+        fields.skip_text()?;
+        fields.skip_text()?;
+
+        let mode_count = fields.u16()?;
+        let active_mode = fields.i32()?;
+        let modes = read_each(mode_count, || read_mode(&mut fields))?;
+        let active_mode = usize::try_from(active_mode)
+            .ok()
+            .filter(|&place| place < modes.len());
+        let zone_count = fields.u16()?;
+        let zones = read_each(zone_count, || Zone::read(&mut fields))?;
+
+        let led_count = fields.u16()?;
+        for _ in 0..led_count {
+            fields.skip_text()?;
+        }
+        let colour_count = fields.u16()?;
+        fields.skip_u32s(colour_count.into())?;
+        for _ in 0..fields.u16()? {
+            fields.skip_text()?; // An LED's other name.
+        }
+        fields.skip_u32s(1)?; // The flags.
+        fields.skip_text()?; // The name the user gave it.
+        let settings = usize::try_from(fields.u32()?).unwrap_or(usize::MAX);
+        fields.bytes(settings)?;
+        fields.finish()?;
+
+        Ok(Self {
+            id,
+            name,
+            vendor,
+            description,
+            active_mode,
+            modes,
+            zones,
+            led_count,
+        })
+    }
+}
+
+impl Zone {
+    fn read(fields: &mut Fields<'_>) -> Result<Self, Error> {
+        let name = fields.text()?;
+        fields.skip_u32s(3)?; // The type, and the fewest and most LEDs it can have.
+        let led_count = fields.u32()?;
+        skip_matrix(fields)?;
+        for _ in 0..fields.u16()? {
+            fields.skip_text()?; // A segment's name.
+            fields.skip_u32s(3)?; // Its type, first LED, and number of LEDs.
+            skip_matrix(fields)?;
+            fields.skip_u32s(1)?; // Its flags.
+        }
+        fields.skip_u32s(2)?; // The flags, and the active mode.
+        for _ in 0..fields.u16()? {
+            read_mode(fields)?;
+        }
+        fields.skip_text()?; // The name the user gave it.
+        Ok(Self { name, led_count })
+    }
+}
+
+/// Reads `count` items. The list grows as they're read, so a false count reserves nothing.
+fn read_each<T>(count: u16, mut read: impl FnMut() -> Result<T, Error>) -> Result<Vec<T>, Error> {
+    let mut items = Vec::new();
+    for _ in 0..count {
+        items.push(read()?);
+    }
+    Ok(items)
+}
+
+/// Reads a mode, and returns its name.
+fn read_mode(fields: &mut Fields<'_>) -> Result<String, Error> {
+    let name = fields.text()?;
+    // The flags, and the ranges and values of the speed, brightness, direction, and colours.
+    fields.skip_u32s(11)?;
+    let colour_count = fields.u16()?;
+    fields.skip_u32s(colour_count.into())?;
+    Ok(name)
+}
+
+/// Reads past a map of where a zone's LEDs are.
+fn skip_matrix(fields: &mut Fields<'_>) -> Result<(), Error> {
+    if fields.u16()? == 0 {
+        return Ok(());
+    }
+    // The size field holds only 16 bits, so a big map's is wrong. Go by its height and width.
+    let height = fields.u32()?;
+    let width = fields.u32()?;
+    fields.skip_u32s(height.saturating_mul(width))
+}
