@@ -49,7 +49,7 @@ fn a_dry_run_starts_with_the_colour_now() {
     read.unwrap();
     let (colour, loads) = line.split_once("  ").unwrap();
     check_colour(colour);
-    assert!(loads.starts_with("CPU ") && loads.contains(", memory "));
+    assert!(loads.starts_with("smoothed load ") && loads.contains("(latest: CPU "));
 }
 
 #[test]

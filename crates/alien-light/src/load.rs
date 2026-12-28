@@ -58,7 +58,12 @@ fn follow(
             if let Some(colour) = fade.update(load, now) {
                 let gpu = load.gpu.map_or("no reading".to_owned(), percent);
                 let (cpu, memory) = (percent(load.cpu), percent(load.memory));
-                writeln!(out, "{colour}  CPU {cpu}, GPU {gpu}, memory {memory}")?;
+                let smoothed = percent(fade.smoothed_percent());
+                writeln!(
+                    out,
+                    "{colour}  smoothed load {smoothed} of the way to full (latest: CPU {cpu}, \
+                     GPU {gpu}, memory {memory})"
+                )?;
                 out.flush()?;
             }
             now = wait();
@@ -158,12 +163,16 @@ mod tests {
         };
         // A quarter of the way takes three updates, 200 ms apart, and then the colour is steady.
         let expected = "\
-#2a5cff  CPU 1%, GPU no reading, memory 39%
-#4250ff  CPU 1%, GPU 28%, memory 39%
-#5944ff  CPU 1%, GPU 28%, memory 39%
-#653eff  CPU 1%, GPU 28%, memory 39%
+#2a5cff  smoothed load 0% of the way to full (latest: CPU 1%, GPU no reading, memory 39%)
+#4250ff  smoothed load 25% of the way to full (latest: CPU 1%, GPU 28%, memory 39%)
+#5944ff  smoothed load 25% of the way to full (latest: CPU 1%, GPU 28%, memory 39%)
+#653eff  smoothed load 25% of the way to full (latest: CPU 1%, GPU 28%, memory 39%)
 ";
         assert_eq!(followed(&[idle, idle, gpu, gpu, gpu]), expected);
+        // A drop that hasn't lasted changes the latest readings, and not the smoothed load.
+        let full = Load { cpu: 95.0, ..idle };
+        let line = "smoothed load 100% of the way to full (latest: CPU 1%,";
+        assert!(followed(&[idle, full, full, full, idle, idle]).contains(line));
     }
 
     #[test]

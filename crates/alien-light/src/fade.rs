@@ -19,13 +19,18 @@ const WHOLE_FADE: Duration = Duration::from_secs(2);
 /// goes on from where it was instead of flashing to its end.
 const LONGEST_STEP: Duration = Duration::from_millis(400);
 
-/// How far back smoothing looks. The load that counts is the median over this time, so a change
-/// shows once it has lasted for more than half of it.
+/// How far back smoothing looks. The smoothed load is the median over this time.
 ///
-/// Half is just over two readings at the program's one a second, which is what a one-second
-/// spike can touch. An average would have to be too slow for a real change before it hid one.
-/// Idle to full then settles about 4.5 seconds after the first full reading.
+/// An average would have to be too slow for a real change before it hid a one-second spike.
 const SMOOTHING: Duration = Duration::from_millis(4_500);
+
+/// The share of [`SMOOTHING`] that has to agree before a fade starts.
+///
+/// At half, a load that pulses evenly tips the median back and forth without end. At 0.6, a
+/// change has to last for 2.7 seconds, so a pulse of two readings doesn't show, and idle to full
+/// settles about 4.6 seconds after the first full reading. A higher share ignores longer pulses,
+/// and holds back a real change for as much longer.
+const AGREEMENT: f32 = 0.6;
 
 /// The smallest change that starts a fade, as a share of the line from idle to full. Reaching
 /// either end always starts one.
@@ -38,6 +43,8 @@ const LEAST_CHANGE: f32 = 0.05;
 #[derive(Clone, Debug, Default)]
 pub struct Fade {
     smoothing: Smoothing,
+    /// The smoothed load's position at the last call, which is where a fade is going.
+    target: f32,
     /// Where the last update sits on the line of colours, or `None` before the first.
     shown: Option<f32>,
     /// Whether a fade has started and not yet ended.
@@ -47,6 +54,13 @@ pub struct Fade {
 }
 
 impl Fade {
+    /// The smoothed load that the last update was heading for, as a percentage of the way from
+    /// idle to full.
+    #[must_use]
+    pub fn smoothed_percent(&self) -> f32 {
+        self.target * 100.0
+    }
+
     /// Returns the colour to send now, or `None` when there's nothing to send.
     ///
     /// `now` is the time since any fixed moment, such as the program's start. The first update
@@ -57,14 +71,19 @@ impl Fade {
     /// catches up.
     #[must_use]
     pub fn update(&mut self, load: Load, now: Duration) -> Option<Colour> {
-        let target = self.smoothing.add(load, now);
+        self.smoothing.add(load, now);
+        let target = self.smoothing.reached_by(0.5);
+        self.target = target;
         let Some(shown) = self.shown else {
             self.shown = Some(target);
             self.moved_at = now;
             return Some(colour_at(target));
         };
-        let at_end = target <= 0.0 || target >= 1.0;
-        let worth_it = self.moving || at_end || (target - shown).abs() >= LEAST_CHANGE;
+        // Enough of the recent loads are at least `low`, and enough are at most `high`.
+        let low = self.smoothing.reached_by(1.0 - AGREEMENT);
+        let high = self.smoothing.reached_by(AGREEMENT);
+        let far = low - shown >= LEAST_CHANGE || shown - high >= LEAST_CHANGE;
+        let worth_it = self.moving || far || low >= 1.0 || high <= 0.0;
         if !worth_it || colour_at(shown) == colour_at(target) {
             self.moving = false;
             return None;
@@ -99,13 +118,13 @@ struct Smoothing {
 }
 
 impl Smoothing {
-    /// Adds a load, and returns the median position.
+    /// Adds a load, and forgets the ones that no longer count.
     ///
     /// Each load stands for the time since the one before. So after a long gap, such as sleep,
     /// the new load covers it all, and the old ones are gone. The first load stands for the time
     /// before it too. A GPU that comes or goes changes what the position measures, so that
     /// starts again in the same way.
-    fn add(&mut self, load: Load, now: Duration) -> f32 {
+    fn add(&mut self, load: Load, now: Duration) {
         let position = position(load);
         if self.had_gpu != load.gpu.is_some() {
             self.recent.clear();
@@ -132,15 +151,21 @@ impl Smoothing {
             _ if lasted.is_zero() => {}
             _ => self.recent.push_back((position, lasted)),
         }
+    }
 
+    /// The lowest position that covers `share` of the time, counting up from the lowest load. At
+    /// 0.5, that's the median.
+    fn reached_by(&self, share: f32) -> f32 {
         let mut sorted: Vec<_> = self.recent.iter().copied().collect();
         sorted.sort_by(|(a, _), (b, _)| a.total_cmp(b));
         let mut covered = Duration::ZERO;
-        let median = sorted.iter().find(|(_, time)| {
+        let reached = sorted.iter().find(|(_, time)| {
             covered += *time;
-            covered * 2 >= SMOOTHING
+            covered >= SMOOTHING.mul_f32(share)
         });
-        median.map_or(position, |(median, _)| *median)
+        reached
+            .or(sorted.last())
+            .map_or(0.0, |(position, _)| *position)
     }
 }
 
@@ -219,9 +244,9 @@ mod tests {
         colours.extend(updates.iter().map(|(_, colour)| colour));
         check_rises(&colours);
         assert!(colours.contains(&BUSY), "{updates:?}");
-        // Smoothing holds it back for 2.2 seconds first.
-        assert_eq!(updates[0].0, 3_400, "{updates:?}");
-        assert_eq!(updates.last(), Some(&(5_200, FULL)), "{updates:?}");
+        // Smoothing holds it back for 2.6 seconds first.
+        assert_eq!(updates[0].0, 3_800, "{updates:?}");
+        assert_eq!(updates.last(), Some(&(5_600, FULL)), "{updates:?}");
     }
 
     #[test]
@@ -258,7 +283,7 @@ mod tests {
     fn a_new_target_carries_on_from_the_colour_shown() {
         let mut fade = Fade::default();
         assert_eq!(play(&mut fade, gpu(0.0), 0..1), [(0, IDLE)]);
-        let mut rise = play(&mut fade, gpu(100.0), 1..3_000);
+        let mut rise = play(&mut fade, gpu(100.0), 1..3_400);
         // Lose the GPU, which turns the fade back at once. Do it just before an update is due,
         // when the fade is furthest from what it sent.
         let turn = rise.last().unwrap().0 + 199;
@@ -274,7 +299,7 @@ mod tests {
         const NIGHT: u64 = 8 * 60 * 60 * 1_000;
         // Asleep part-way through a fade.
         let mut fade = idle();
-        assert_eq!(play(&mut fade, cpu(100.0), 0..2_700).len(), 2);
+        assert_eq!(play(&mut fade, cpu(100.0), 0..3_200).len(), 2);
         let woken = fade.update(cpu(100.0), Duration::from_millis(NIGHT));
         assert!(woken.is_some_and(|colour| colour.blue == 0xff), "{woken:?}");
         let rest = play(&mut fade, cpu(100.0), NIGHT..NIGHT + 2_000);
@@ -290,13 +315,13 @@ mod tests {
     #[test]
     fn a_time_that_stops_or_goes_back_asks_for_nothing() {
         let mut fade = idle();
-        let shown = play(&mut fade, cpu(100.0), 1_000..2_700);
+        let shown = play(&mut fade, cpu(100.0), 1_000..3_200);
         let mut colours = vec![shown.last().unwrap().1];
-        assert_eq!(play(&mut fade, cpu(100.0), [2_700; 99].into_iter()), []);
+        assert_eq!(play(&mut fade, cpu(100.0), [3_200; 99].into_iter()), []);
         // The load settles and rises again while the time is behind.
         assert_eq!(play(&mut fade, cpu(0.0), 0..10), []);
-        assert_eq!(play(&mut fade, cpu(100.0), 0..2_700), []);
-        let rest = play(&mut fade, cpu(100.0), 2_700..6_000);
+        assert_eq!(play(&mut fade, cpu(100.0), 0..3_200), []);
+        let rest = play(&mut fade, cpu(100.0), 3_200..7_000);
         colours.extend(rest.iter().map(|(_, colour)| colour));
         check_rises(&colours);
         assert_eq!(colours.last(), Some(&FULL));
@@ -321,6 +346,60 @@ mod tests {
             let updates = replay(&mut Fade::default(), 0, &loads);
             assert_eq!(updates, [(0, load_colour(gpu(usual)))]);
         }
+    }
+
+    /// Pulses between 10% and 90%, and returns the updates in a minute once that has settled.
+    /// A reading comes every 5 calls, which are `gap` milliseconds apart.
+    fn pulse(period: u64, high: u64, gap: u64) -> Vec<Update> {
+        let mut fade = Fade::default();
+        let mut updates = Vec::new();
+        for at in (0..80_000).step_by(gap as usize * 5) {
+            let load = gpu(if at % period < high { 90.0 } else { 10.0 });
+            updates.extend(play(
+                &mut fade,
+                load,
+                (at..at + gap * 5).step_by(gap as usize),
+            ));
+        }
+        updates.retain(|(time, _)| (20_000..80_000).contains(time));
+        updates
+    }
+
+    #[test]
+    fn a_load_that_pulses_quickly_settles() {
+        for period in (2_000..=4_000).step_by(500) {
+            // Even pulses, then uneven ones, with readings that drift off the second.
+            for high in [period / 4, period / 2, period * 3 / 4] {
+                // One whole fade is 9 updates here. When readings drift further off the second,
+                // they slip past the pulse, and now and then see three of its highs in a row.
+                // That looks just like a real load of 3 seconds, so it may show.
+                for (gap, most) in [(200, 9), (201, 9), (203, 36)] {
+                    let sent = pulse(period, high, gap).len();
+                    assert!(sent <= most, "{high} of {period}, {gap}: {sent}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_load_that_pulses_slowly_is_followed_all_the_way() {
+        let updates = pulse(10_000, 5_000, 200);
+        for load in [gpu(10.0), gpu(90.0)] {
+            let reached = updates
+                .iter()
+                .filter(|(_, colour)| *colour == load_colour(load));
+            // Once in each of the 6 pulses, so no fade turns back part-way.
+            assert_eq!(reached.count(), 6, "{updates:?}");
+        }
+    }
+
+    #[test]
+    fn the_smoothed_load_is_where_the_fade_is_going() {
+        let mut fade = Fade::default();
+        replay(&mut fade, 0, &[cpu(5.0), cpu(5.0), cpu(50.0)]);
+        assert_eq!(fade.smoothed_percent(), 0.0);
+        replay(&mut fade, 3_000, &[cpu(50.0), cpu(50.0)]);
+        assert_eq!(fade.smoothed_percent(), 50.0);
     }
 
     #[test]
