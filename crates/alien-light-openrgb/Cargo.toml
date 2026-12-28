@@ -1,0 +1,16 @@
+[package]
+name = "alien-light-openrgb"
+version = "0.0.0"
+description = "A small client that lists the lights OpenRGB has found"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+alien-light-openrgb-fake.workspace = true
+proptest = { workspace = true, features = ["std"], default-features = false }
+
+[lints]
+workspace = true

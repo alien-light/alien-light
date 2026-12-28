@@ -1,0 +1,12 @@
+[package]
+name = "alien-light-openrgb-fake"
+version = "0.0.0"
+description = "A fake OpenRGB server, which keeps tests away from real lights"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
