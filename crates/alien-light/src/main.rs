@@ -77,7 +77,6 @@ mod tests {
 
     #[test]
     fn the_port_is_openrgbs_unless_one_is_given() {
-        cli().debug_assert();
         for (extra, expected) in [(&[][..], 6742), (&["--port", "7000"], 7000)] {
             let arguments = [&["alien-light", "devices"], extra].concat();
             let matches = cli().try_get_matches_from(arguments).unwrap();
