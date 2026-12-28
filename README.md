@@ -12,7 +12,7 @@ It's in early development, and there's nothing to install yet. [roadmap.yaml](ro
 
 ## Kudos
 
-Thank you to the developers of [OpenRGB](https://openrgb.org), and everyone who has contributed to it. They worked out how to talk to hundreds of lighting devices, and shared it as open source. Alien Light reaches your lights through their work.
+Thank you to the developers of [OpenRGB](https://openrgb.org), and everyone who has contributed to it.
 
 ## Licence
 
