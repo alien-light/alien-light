@@ -25,6 +25,8 @@ Run every check through the `justfile`'s recipes, never Cargo directly, so it ru
 - **`just format`:** formats the code.
 - **`just install-tools`:** installs the tools the checks need, apart from `just` itself.
 
+There's no crate yet, so `just verify` can't pass and CI doesn't run it. The change that adds the first crate adds `Cargo.lock` and that CI workflow too, and removes this paragraph.
+
 ## Rust
 
 Before you write or change Rust, load the `follow-rust-opinions` skill. Without that skill, read [the Awesome Humans of Rust conventions](https://awesome-humans.net/rust/llms-simon-mckenna.txt), and each opinion it links that covers your change. Follow both the cited opinions and the house opinions of the `simon-mckenna` profile, which this repository uses. Where this repository's rules differ, they win. So far, two do:

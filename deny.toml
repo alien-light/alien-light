@@ -1,4 +1,4 @@
-# Configures `just deny`, which runs `cargo deny check` in CI beside `just audit`.
+# Configures `just deny`, which `just verify` runs beside `just audit`.
 [advisories]
 # Ignore an advisory only with its ID and a reason, as in
 # `ignore = [{ id = "<advisory ID>", reason = "..." }]`.
@@ -32,8 +32,8 @@ allow = [
 ]
 
 [licenses.private]
-# Skips workspace crates that aren't published, as templates/Cargo.toml's aren't by default, so
-# they need no `license`.
+# Skips workspace crates that aren't published, which is the default Cargo.toml sets, so they need
+# no `license`.
 ignore = true
 
 [sources]
