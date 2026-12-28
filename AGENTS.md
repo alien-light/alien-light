@@ -9,7 +9,7 @@ This file holds the facts every change needs. It doesn't say how to plan or carr
 - **[roadmap.yaml](roadmap.yaml):** what's done, planned, and dropped. Only the maintainer changes an item's `when`.
 - **[REVIEW.md](REVIEW.md):** what a review flags.
 - **[DESIGN.md](DESIGN.md):** how things look and read.
-- **`crates/alien-light/`:** (planned) the engine as a library, with a thin program over it.
+- **`crates/alien-light/`:** the engine as a library, which turns hardware load into one colour. It only does sums, with no I/O. A thin program over it is planned.
 - **`crates/alien-light-openrgb/`:** (planned) the client that talks to OpenRGB. It depends on nothing else here.
 - **`assets/logo/`:** (planned) the logo. Edit the source files there, and never the ones under `export/`.
 
