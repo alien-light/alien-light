@@ -107,6 +107,12 @@
   when: later
   done-when: A second owner has passed the hardware test, and OpenRGB no longer drives the fans
 
+- id: openrgb-server
+  title: Our own OpenRGB server, for hardware we've tested
+  why: Other lighting apps could use our tested drivers, and you wouldn't need OpenRGB for those devices
+  when: later
+  done-when: An app made for OpenRGB finds the fans through Alien Light and changes their colour
+
 - id: web-demo
   title: Try it in a browser
   why: See what Alien Light does without installing it or owning any lights
