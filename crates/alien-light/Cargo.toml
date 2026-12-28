@@ -1,12 +1,27 @@
 [package]
 name = "alien-light"
 version = "0.0.0"
-description = "The Alien Light engine, which works out the colour the lights show"
+description = "Makes a PC's lighting follow what the PC is doing"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+# Only the program uses these. The engine stays free of them.
+[dependencies]
+alien-light-openrgb.workspace = true
+anyhow = { workspace = true, features = ["std"], default-features = false }
+clap = { workspace = true, features = [
+  "error-context",
+  "help",
+  "std",
+  "usage",
+], default-features = false }
+serde_json = { workspace = true, features = ["std"], default-features = false }
+
+[dev-dependencies]
+alien-light-openrgb-fake.workspace = true
 
 [lints]
 workspace = true

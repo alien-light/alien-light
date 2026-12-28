@@ -1,7 +1,7 @@
 [package]
 name = "alien-light-openrgb"
 version = "0.0.0"
-description = "A small client that lists the lights OpenRGB has found"
+description = "A small client that lists the devices OpenRGB has found"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
