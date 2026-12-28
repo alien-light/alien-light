@@ -47,7 +47,7 @@ fn cli() -> Command {
         .action(ArgAction::SetTrue)
         .help("Print JSON, for a script or an agent");
     let devices = Command::new("devices")
-        .about("List the lights OpenRGB has found, without changing them")
+        .about("List the devices OpenRGB has found, without changing them")
         .args([port, json]);
     Command::new("alien-light")
         .about("Makes a PC's lighting follow what the PC is doing")

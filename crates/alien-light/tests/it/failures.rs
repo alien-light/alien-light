@@ -75,7 +75,7 @@ fn a_damaged_reply_says_to_check_the_port() {
 
 #[test]
 fn a_wrong_port_is_a_usage_error() {
-    for port in ["0", "65536", "lights"] {
+    for port in ["0", "65536", "devices"] {
         let output = devices(port, &[]).output().unwrap();
         check(
             &output,

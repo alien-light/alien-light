@@ -1,4 +1,4 @@
-//! `alien-light devices`, which lists the lights OpenRGB has found.
+//! `alien-light devices`, which lists the devices OpenRGB has found.
 
 use std::time::Duration;
 
