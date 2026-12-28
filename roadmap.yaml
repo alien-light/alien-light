@@ -24,8 +24,8 @@
   when: done
   finished: 2026-11-27
 
-- id: plugin-evening
-  title: An evening with two OpenRGB plugins
+- id: plugin-testing
+  title: Testing two existing OpenRGB plugins
   why: Hardware Sync and 3D Spatial already do part of this, so find out what they leave to build
   when: done
   finished: 2026-12-27
