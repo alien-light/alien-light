@@ -113,7 +113,7 @@ fn joined(words: Vec<OsString>, index: usize) -> (Vec<OsString>, usize) {
     (kept, moved)
 }
 
-/// The command line, with the device names that Tab offers after `run --device`.
+/// The command line, with the device names that Tab offers after each `--device`.
 fn with_names(quotes: bool, splits: bool) -> Command {
     let names = ArgValueCompleter::new(move |typed: &OsStr| {
         let names = names(quotes, splits).unwrap_or_default().into_iter();
@@ -123,8 +123,10 @@ fn with_names(quotes: bool, splits: bool) -> Command {
             .filter(|name| quotes || typed.to_str().is_some_and(|typed| name.starts_with(typed)));
         matching.map(Into::into).collect()
     });
-    cli().mut_subcommand("run", |run| {
-        run.mut_arg("device", |device| device.add(names))
+    ["run", "identify"].into_iter().fold(cli(), |cli, name| {
+        cli.mut_subcommand(name, |command| {
+            command.mut_arg("device", |device| device.add(names.clone()))
+        })
     })
 }
 
@@ -182,10 +184,15 @@ fn typed(splits: bool) -> Option<(u16, BTreeSet<String>)> {
     } else {
         String::new()
     };
-    let matches = cli().try_get_matches_from(words).ok()?;
-    let run = matches.subcommand_matches("run")?;
-    let given = run.get_many::<String>("device").unwrap_or_default();
-    Some((*run.get_one("port")?, given.cloned().collect()))
+    // Someone can press Tab before they've typed the other options that `identify` needs.
+    let cli = cli().mut_subcommand("identify", |identify| {
+        identify.mut_args(|option| option.required(false))
+    });
+    let matches = cli.try_get_matches_from(words).ok()?;
+    let (_, command) = matches.subcommand()?;
+    let given = command.try_get_many::<String>("device").ok()?;
+    let given = given.unwrap_or_default().cloned().collect();
+    Some((*command.get_one("port")?, given))
 }
 
 /// Drops the quotes and backslashes, because some shells pass each word as it was typed. This is

@@ -104,8 +104,17 @@ fn position(load: Load) -> f32 {
     CPU.scale(load.cpu).max(gpu).max(MEMORY.scale(load.memory))
 }
 
-/// The colour at `position` on the line that [`position`] measures.
-fn colour_at(position: f32) -> Colour {
+/// Works out the colour at `position` on the line of colours that a load runs along, where 0 is
+/// idle, 0.5 is busy, and 1 is full.
+///
+/// A position outside that counts as the nearest end, and one that isn't a number counts as idle.
+#[must_use]
+pub fn colour_at(position: f32) -> Colour {
+    let position = if position.is_nan() {
+        0.0
+    } else {
+        position.clamp(0.0, 1.0)
+    };
     if position < 0.5 {
         mix(IDLE, BUSY, position * 2.0)
     } else {
@@ -129,7 +138,7 @@ fn mix(from: Colour, to: Colour, position: f32) -> Colour {
 
 #[cfg(test)]
 mod tests {
-    use super::{Colour, Load, load_colour};
+    use super::{Colour, Load, colour_at, load_colour};
 
     // Written out again from DESIGN.md, so a wrong constant above fails a test.
     const IDLE: Colour = rgb(0x2a, 0x5c, 0xff);
@@ -258,6 +267,21 @@ mod tests {
         check_each(101.0, 101.0, 101.0, FULL);
         check_each(f32::MAX, f32::MAX, f32::MAX, FULL);
         check_each(f32::INFINITY, f32::INFINITY, f32::INFINITY, FULL);
+    }
+
+    #[test]
+    fn a_position_off_the_line_counts_as_the_nearest_end() {
+        for (position, expected) in [
+            (0.0, IDLE),
+            (0.5, BUSY),
+            (1.0, FULL),
+            (-1.0, IDLE),
+            (2.0, FULL),
+            (f32::INFINITY, FULL),
+            (f32::NAN, IDLE),
+        ] {
+            assert_eq!(colour_at(position), expected, "{position}");
+        }
     }
 
     #[test]

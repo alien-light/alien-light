@@ -1,5 +1,5 @@
-//! The `alien-light` program, which shows what Alien Light can see from a terminal, and makes the
-//! devices you name follow the load.
+//! The `alien-light` program, which shows what Alien Light can see from a terminal, makes the
+//! devices you name follow the load, and lights chosen LEDs so you can see where they are.
 //!
 //! The names it prints come from outside, so it treats them as untrusted.
 #![warn(
@@ -14,6 +14,7 @@
 
 mod complete;
 mod devices;
+mod identify;
 mod load;
 mod meter;
 mod run;
@@ -23,6 +24,7 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, Command, value_parser};
+use identify::{Leds, Target};
 
 /// The port OpenRGB's server uses unless someone changes it.
 const OPENRGB_PORT: &str = "6742";
@@ -52,6 +54,21 @@ fn main() -> Result<()> {
             let names = arguments.get_many("device").unwrap_or_default();
             let names: Vec<&String> = names.collect();
             return printed(run::run(*port, &names, out)?);
+        }
+        Some(("identify", arguments)) => {
+            let port = arguments
+                .get_one("port")
+                .context("--port should have a default")?;
+            let text = |name| arguments.get_one::<String>(name).cloned();
+            let target = Target {
+                device: text("device").context("--device should be required")?,
+                location: text("location"),
+                zone: text("zone").context("--zone should be required")?,
+                leds: *arguments
+                    .get_one("leds")
+                    .context("--leds should be required")?,
+            };
+            return identify::run(*port, &target, io::stdout().lock());
         }
         _ => bail!("this command isn't built yet"),
     };
@@ -95,7 +112,33 @@ fn cli() -> Command {
         );
     let run = Command::new("run")
         .about("Make the devices you name follow the load, until you press Ctrl+C")
-        .args([device, port, dry_run]);
+        .args([device, port.clone(), dry_run]);
+    let one_device = Arg::new("device")
+        .long("device")
+        .value_name("NAME")
+        .required(true)
+        .help("The device's name, written exactly as in `alien-light devices`");
+    let location = Arg::new("location")
+        .long("location")
+        .value_name("TEXT")
+        .help(
+            "Any piece of the device's location that no other device with its name has, such as \
+             `address 0x19`. It's needed only when devices share a name",
+        );
+    let zone = Arg::new("zone")
+        .long("zone")
+        .value_name("ZONE")
+        .required(true)
+        .help("The zone's name, written exactly as in `alien-light devices`");
+    let leds = Arg::new("leds")
+        .long("leds")
+        .value_name("RANGE")
+        .required(true)
+        .value_parser(Leds::parse)
+        .help("The LEDs to light, counted from 0 in the zone, such as `0-7` or `3`");
+    let identify = Command::new("identify")
+        .about("Light only the LEDs you choose, from blue to red, until you press Ctrl+C")
+        .args([one_device, location, zone, leds, port]);
     let skill = Arg::new("skill")
         .long("skill")
         .action(ArgAction::SetTrue)
@@ -107,7 +150,7 @@ fn cli() -> Command {
         .arg(skill)
         .args_conflicts_with_subcommands(true)
         .arg_required_else_help(true)
-        .subcommands([devices, load, run])
+        .subcommands([devices, load, run, identify])
 }
 
 /// Checks that printing worked. A reader that closes the pipe early, as `head` does, has seen
@@ -145,7 +188,10 @@ mod tests {
                     let is_known = known.iter().any(|each| each.ends_with(&format!(" {code}")));
                     assert!(is_known, "{code}");
                 } else if code.starts_with("alien-light ") {
-                    let code = code.replace("'Example Fan Hub'", "Hub");
+                    // A quoted name counts as one word.
+                    let parts = code.split('\'').enumerate();
+                    let parts = parts.map(|(at, part)| if at % 2 == 1 { "Name" } else { part });
+                    let code: String = parts.collect();
                     let words = code.split_whitespace();
                     let matches = cli().try_get_matches_from(words.clone()).unwrap();
                     let name = matches.subcommand_name().unwrap_or("alien-light");

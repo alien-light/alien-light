@@ -106,6 +106,18 @@ fn device_names_are_offered_and_nothing_is_changed() {
 }
 
 #[test]
+fn identify_offers_names_before_its_other_options_are_given() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let port = server.port().to_string();
+    let words = ["identify", "--port", &port, "--device", ""];
+    for more in [&[][..], &["--zone", "Inner ring", "--leds", "0-7"]] {
+        let words = [&words[..1], more, &words[1..]].concat();
+        assert_eq!(offered("fish", &words), ["Fan Hub", "Desk Lamp"]);
+    }
+    assert!(server.changes().is_empty());
+}
+
+#[test]
 fn a_port_after_the_cursor_counts() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let port = server.port().to_string();

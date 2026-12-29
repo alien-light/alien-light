@@ -107,7 +107,7 @@ fn a_dry_run_cannot_name_a_device() {
 /// Sends a signal, and returns what the program did about it. This uses the `kill` program, because
 /// the standard library can't send these signals yet.
 #[cfg(unix)]
-fn stop(child: Child, signal: &str) -> Output {
+pub(crate) fn stop(child: Child, signal: &str) -> Output {
     let mut kill = Command::new("kill");
     let sent = kill.args(["-s", signal, &child.id().to_string()]).status();
     assert!(sent.unwrap().success());

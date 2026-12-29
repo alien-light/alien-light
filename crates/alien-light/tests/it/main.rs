@@ -2,6 +2,7 @@
 
 mod complete;
 mod failures;
+mod identify;
 mod listing;
 mod load;
 mod manual;

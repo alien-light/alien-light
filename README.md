@@ -20,19 +20,21 @@ cd alien-light
 cargo install --locked --path crates/alien-light
 ```
 
-Then run these in order. Only the last one changes a device:
+Then run these in order. Only the last two change a device:
 
 ```sh
 alien-light devices
 alien-light load
 alien-light run --dry-run
 alien-light run --device 'Example Fan Hub'
+alien-light identify --device 'Example Fan Hub' --zone 'Channel 1' --leds 0-7
 ```
 
 1. `alien-light devices` lists the devices OpenRGB has found.
 2. `alien-light load` shows how hard the PC is working, and the colour that gives.
 3. `alien-light run --dry-run` prints each colour it would send, until you press Ctrl+C.
 4. `alien-light run` with `--device` makes a device follow the load. Write its name exactly as it's listed, and repeat `--device` for more.
+5. `identify` lights only the LEDs you choose, so you can see where they are. They run from blue at the first to red at the last, and the rest of that device goes dark. Count the LEDs from 0 in the zone. If two devices share a name, add `--location` with a piece of the location that only one of them has.
 
 Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and prints a message naming any it couldn't. A device doesn't go back to the effect it had before.
 
