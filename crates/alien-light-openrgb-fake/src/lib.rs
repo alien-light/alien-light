@@ -219,6 +219,10 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
     stream
         .set_read_timeout(Some(PATIENCE))
         .expect("the time limit should be valid");
+    // Otherwise, news that nobody asked for can wait for the client to acknowledge an answer.
+    stream
+        .set_nodelay(true)
+        .expect("the delay should be optional");
     {
         let mut state = lock(shared);
         state.connections += 1;

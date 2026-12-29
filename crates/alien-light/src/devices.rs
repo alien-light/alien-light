@@ -55,18 +55,6 @@ fn advice(error: &Error) -> &'static str {
             "The reply is damaged. Check that the port is OpenRGB's, restart OpenRGB, then try \
              again."
         }
-        ErrorKind::Refused => {
-            "OpenRGB refused a change to a device, so Alien Light has stopped. Restart OpenRGB, \
-             then start this again."
-        }
-        ErrorKind::DeviceGone => {
-            "A device is gone from OpenRGB, so Alien Light has stopped. Check that it's connected, \
-             then start this again."
-        }
-        ErrorKind::ListChanged => {
-            "OpenRGB's list of devices changed, so Alien Light has stopped. Check the names with \
-             `alien-light devices`, then start this again."
-        }
         _ => "The devices couldn't be listed. Restart OpenRGB, then try again.",
     }
 }

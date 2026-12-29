@@ -2,9 +2,13 @@
 
 use std::process::{Command, Output, Stdio};
 #[cfg(unix)]
-use std::{thread, time::Duration};
+use std::{
+    process::Child,
+    thread,
+    time::{Duration, Instant},
+};
 
-use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, message, sample_devices};
+use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
 
 use crate::alien_light;
 
@@ -83,14 +87,6 @@ fn a_wrong_name_changes_nothing_and_says_why() {
 }
 
 #[test]
-fn a_list_that_changes_before_the_first_colour_changes_nothing() {
-    let changed = Fault::Unasked(1, message(0, 100, &[]));
-    let (output, changes) = finished(sample_devices(), changed, &["Fan Hub"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(changes.is_empty(), "{changes:?}");
-}
-
-#[test]
 fn a_dry_run_cannot_name_a_device() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let output = run(&server, &["Fan Hub"]).arg("--dry-run").output();
@@ -98,57 +94,18 @@ fn a_dry_run_cannot_name_a_device() {
     assert!(server.changes().is_empty());
 }
 
-#[test]
-fn a_failure_says_what_to_do_and_leaves_what_it_can_blue() {
-    let known = ["One", "Two", "Other"].iter().zip(1..);
-    let known: Vec<_> = known
-        .map(|(name, id)| device(id, name, ("Direct", 1), 3))
-        .collect();
-    let refused = |status| Fault::Refused {
-        device: 1,
-        kind: 1050,
-        status,
-    };
-    // The first colour reaches One, then Two. A refused change isn't counted.
-    for (fault, advice, counts, blue) in [
-        (
-            Fault::Unasked(1050, message(0, 100, &[])),
-            "OpenRGB's list of devices changed, so Alien Light has stopped.",
-            [2, 2],
-            &[1, 2][..],
-        ),
-        (refused(4), "A device is gone from OpenRGB", [0, 1], &[1, 2]),
-        (refused(5), "OpenRGB refused a change", [0, 1], &[1, 2]),
-        (
-            Fault::Raw(1050, Vec::new()),
-            "OpenRGB went away",
-            [0, 0],
-            &[],
-        ),
-    ] {
-        let (output, changes) = finished(known.clone(), fault, &["One", "Two"]);
-        let errors = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(1), "{errors}");
-        assert!(errors.contains(advice), "{errors}");
-        let [one, two] = counts.map(|count| match count {
-            1 => "1 colour update".to_owned(),
-            count => format!("{count} colour updates"),
-        });
-        let expected = format!("One: {one}\nTwo: {two}\n");
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
-
-        assert!(changes.iter().all(|change| change.device != 3));
-        let last = changes.len() - blue.len();
-        let last: Vec<_> = changes[last..]
-            .iter()
-            .map(|c| (c.device, c.colour))
-            .collect();
-        let expected: Vec<_> = blue.iter().map(|&id| (id, IDLE)).collect();
-        assert_eq!(last, expected, "{advice}");
-    }
+/// Sends a signal, and returns what the program did about it. This uses the `kill` program, because
+/// the standard library can't send these signals yet.
+#[cfg(unix)]
+fn stop(child: Child, signal: &str) -> Output {
+    let mut kill = Command::new("kill");
+    let sent = kill.args(["-s", signal, &child.id().to_string()]).status();
+    assert!(sent.unwrap().success());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{signal}: {:?}", output.status);
+    output
 }
 
-/// Uses the `kill` program, because the standard library can't send these signals yet.
 #[cfg(unix)]
 #[test]
 fn ctrl_c_and_the_other_ways_to_stop_leave_the_devices_blue() {
@@ -159,11 +116,7 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_devices_blue() {
         while server.changes().len() < 2 {
             thread::sleep(Duration::from_millis(10));
         }
-        let mut kill = Command::new("kill");
-        let sent = kill.args(["-s", signal, &child.id().to_string()]).status();
-        assert!(sent.unwrap().success());
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{signal}: {:?}", output.status);
+        let output = stop(child, signal);
 
         let changes = server.changes();
         assert_eq!(changes[0].colour, None);
@@ -175,4 +128,32 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_devices_blue() {
             assert!(pair[1].at - pair[0].at >= Duration::from_millis(200));
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_works_while_openrgb_is_away() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let child = run(&server, &["Fan Hub"]).spawn().unwrap();
+    while server.changes().len() < 2 {
+        thread::sleep(Duration::from_millis(10));
+    }
+    server.go_away();
+    // It has started to wait once it has been turned away.
+    while server.connections() < 2 {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let updates = server.changes().len() - 1;
+    let started = Instant::now();
+    let output = stop(child, "INT");
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(errors.matches("Alien Light lost OpenRGB").count(), 1);
+    let left = "OpenRGB is away, so these devices couldn't be set to blue: Fan Hub.\n";
+    assert!(errors.ends_with(left), "{errors}");
+    let counts = String::from_utf8(output.stdout).unwrap();
+    let unit = if updates == 1 { "update" } else { "updates" };
+    assert_eq!(counts, format!("Fan Hub: {updates} colour {unit}\n"));
+    assert_eq!(server.changes().len(), updates + 1);
 }
