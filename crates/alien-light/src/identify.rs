@@ -109,13 +109,19 @@ impl Target {
         }
     }
 
-    /// Finds the device in a newer list, or `None` if it isn't there or can't be changed now.
+    /// Finds the device in a newer list, or `None` if it can't be told for sure, or can't be
+    /// changed now.
+    ///
+    /// It's the one with the same name and location. One that moved counts only if the name alone
+    /// was enough to choose it, and still is. Otherwise, it could be one that was ruled out.
     fn find_again<'a>(&self, found: &'a [Device], shown: &Device) -> Option<&'a Device> {
-        let mut same = find(found, &self.device);
+        let named = find(found, &self.device);
+        let mut same = named.clone();
         same.retain(|device| device.location == shown.location);
-        let device = match same[..] {
-            [device] => device,
-            _ => self.find(found).ok()?,
+        let device = match (&same[..], &named[..]) {
+            ([device], _) => device,
+            ([], [device]) if self.location.is_none() => device,
+            _ => return None,
         };
         check(device).ok()
     }
@@ -295,9 +301,9 @@ fn find_and_leave_blue(client: &mut Client, target: &Target, shown: &Device) -> 
     let _ = client.wait(Duration::ZERO);
     client.wait(SETTLED)?;
     let found = client.devices()?;
-    let device = target
-        .find_again(&found, shown)
-        .context("OpenRGB no longer lists it, or no longer lets its LEDs be set")?;
+    let device = target.find_again(&found, shown).context(
+        "OpenRGB no longer lists it in the same place, or no longer lets its LEDs be set",
+    )?;
     client.choose_led_mode(device)?;
     client.set_colour(device, channels(IDLE))?;
     Ok(())
@@ -471,6 +477,35 @@ mod tests {
             let (changes, error) = play(list(&known), Fault::None, &target, event);
             assert!(error.starts_with(&format!("{left}{why}")), "{error}");
             assert_eq!(changes.len(), 2, "{changes:?}");
+        }
+    }
+
+    #[test]
+    fn a_device_that_may_not_be_the_lit_one_is_left_alone() {
+        let hidraw = ["HID: /dev/hidraw1", "HID: /dev/hidraw10"];
+        let mice = [(1, "Mouse", hidraw[0]), (2, "Mouse", hidraw[1])];
+        let rams = [(1, "RAM", FIRST), (2, "RAM", SECOND)];
+        // The lit one's whole location is a piece of the other's.
+        let second_mouse_stays: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(2, "Mouse", "HID: /dev/hidraw10")]));
+        };
+        // The other one, or the lit one, now fits the piece that was asked for.
+        let one_ram_moves: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(2, "RAM", "I2C: /dev/i2c-2, address 0x19")]));
+        };
+        // Either could be the one that had the name to itself.
+        let two_rams_elsewhere: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(1, "RAM", SECOND), (2, "RAM", "")]));
+        };
+        for (known, piece, event) in [
+            (&mice[..], Some(hidraw[0]), second_mouse_stays),
+            (&rams, Some("0x19"), one_ram_moves),
+            (&rams[..1], None, two_rams_elsewhere),
+        ] {
+            let target = target(known[0].1, piece, "Inner ring", "0-7");
+            let (changes, error) = play(list(known), Fault::None, &target, event);
+            assert_eq!(changes.len(), 2, "{changes:?}");
+            assert!(error.contains("couldn't be left blue"), "{error}");
         }
     }
 
