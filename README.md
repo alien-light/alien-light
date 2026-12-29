@@ -1,7 +1,5 @@
 # Alien Light
 
-Alien is beautiful.
-
 Alien Light makes a PC's lighting follow what the PC is doing. One engine works out the colour at each point of a 3D scene, and sends it to the lights through [OpenRGB](https://openrgb.org). The first light source is how hard the PC is working, from blue when it's idle to red at full load. The next is the monitor's picture.
 
 It's in early development, and there's no release yet, but you can [build it and run it](#run-it). [roadmap.yaml](roadmap.yaml) says what's done and what's planned. It's built with the help of [Awesome Humans](https://awesome-humans.net) and an [Australian Cattle Dog](https://heelr.dev).
@@ -51,3 +49,5 @@ Thank you to the developers of [OpenRGB](https://openrgb.org), and everyone who 
 ## Licence
 
 [GPL-3.0-or-later](LICENSE).
+
+Alien is beautiful.
