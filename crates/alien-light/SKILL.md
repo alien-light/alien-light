@@ -11,7 +11,7 @@ It needs OpenRGB 1.0 or later, running on the same computer with its server star
 
 ## Work in this order
 
-1. `alien-light devices --json` lists the devices OpenRGB has found, with their exact names. `location` says where each one is connected, such as `HID: /dev/hidraw9`, and is empty if OpenRGB doesn't say. Use it to tell apart devices that share a name. It can change, such as when a USB device moves to another port. Without `--json`, it prints text for a person, with any unsafe character in a name or location replaced.
+1. `alien-light devices --json` lists the devices OpenRGB has found, with their exact names. `location` says where each one is connected, such as `HID: /dev/hidraw9`, and is empty if OpenRGB doesn't say. Use it to tell apart devices that share a name. It can change after the PC restarts, even when nothing has moved, and when a USB device moves to another port. So list the devices again instead of relying on a location you saved earlier. Without `--json`, it prints text for a person, with any unsafe character in a name or location replaced.
 2. `alien-light load --json` reads the load once, and prints the CPU, GPU, and memory percentages and the colour. `gpu_percent` is `null` without a GPU it can read. It doesn't need OpenRGB.
 3. `alien-light run --dry-run` prints a line for each colour it would send, and sends nothing. It runs until it's stopped, and is quiet while the colour stays the same. It doesn't need OpenRGB.
 4. `alien-light run --device 'Example Fan Hub'` makes that device follow the load. Repeat `--device` for more names. It prints how many updates each device got once it's stopped.

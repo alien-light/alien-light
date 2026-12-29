@@ -17,8 +17,8 @@ pub struct Device {
     pub description: String,
     /// Where it's connected, such as `HID: /dev/hidraw9`, or empty if OpenRGB doesn't say.
     ///
-    /// The text comes from OpenRGB untouched. It can change, such as when a USB device moves to
-    /// another port.
+    /// The text comes from OpenRGB untouched. It can change after the PC restarts, even when nothing
+    /// has moved, and when a USB device moves to another port.
     pub location: String,
     /// The place in `modes` of the mode it's in, or `None` if OpenRGB gave one that isn't there.
     pub active_mode: Option<usize>,
