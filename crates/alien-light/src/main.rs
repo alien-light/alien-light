@@ -12,6 +12,7 @@
     clippy::unwrap_used
 )]
 
+mod complete;
 mod devices;
 mod load;
 mod meter;
@@ -29,6 +30,7 @@ const OPENRGB_PORT: &str = "6742";
 const MANUAL: &str = include_str!("../SKILL.md");
 
 fn main() -> Result<()> {
+    complete::answer();
     let matches = cli().get_matches();
     let output = match matches.subcommand() {
         None if matches.get_flag("skill") => MANUAL.to_owned(),

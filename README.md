@@ -38,6 +38,8 @@ Press Ctrl+C to stop. The program tries to turn each device it changed blue, the
 
 It's been tried on Linux with real devices, but not on Windows. For an AI agent, `alien-light --skill` prints a manual.
 
+Tab can complete the commands, the options, and your devices' names: [docs/tab-completion.md](docs/tab-completion.md) says how to set it up.
+
 ## Kudos
 
 Thank you to the developers of [OpenRGB](https://openrgb.org), and everyone who has contributed to it.

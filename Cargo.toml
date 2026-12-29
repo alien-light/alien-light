@@ -18,6 +18,9 @@ alien-light-openrgb = { path = "crates/alien-light-openrgb" }
 alien-light-openrgb-fake = { path = "crates/alien-light-openrgb-fake" }
 anyhow = "1.0.105"
 clap = "4.6.10"
+# Pinned, because `unstable-dynamic` can change in any release. When you bump it, check again how
+# each shell inserts a candidate, which `src/complete.rs` relies on.
+clap_complete = "=4.6.12"
 ctrlc = "3.5.4"
 nvml-wrapper = "0.13.0"
 proptest = "1.12.0"
