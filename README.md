@@ -34,7 +34,7 @@ alien-light run --device "Example Fan Hub"
 3. `alien-light run --dry-run` prints each colour it would send, until you press Ctrl+C.
 4. `alien-light run` with `--device` makes a device follow the load. Write its name exactly as it's listed, and repeat `--device` for more.
 
-Press Ctrl+C to stop. Each device it changed, and can still reach, turns blue, the idle colour, and doesn't go back to the effect it had before.
+Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and prints a message naming any it couldn't. A device doesn't go back to the effect it had before.
 
 It's been tried on Linux with real devices, but not on Windows. For an AI agent, `alien-light --skill` prints a manual.
 
