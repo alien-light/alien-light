@@ -27,12 +27,14 @@ use crate::{
 
 /// The shortest time between two tries at something that failed: connecting, setting the devices
 /// up again, or changing a device that OpenRGB refused to change. Each write can wear a device, so
-/// a fault that keeps repeating mustn't write any faster.
+/// a fault that keeps repeating mustn't write any faster. The one exception is [`Run::leave_idle`],
+/// which makes one last try sooner when the program stops.
 const RETRY: Duration = Duration::from_secs(5);
 /// How long OpenRGB's list has to stay the same before it's read. A rescan changes it many times.
 const SETTLED: Duration = Duration::from_secs(1);
 /// How long to wait to connect again, and for each reply until the list is read. It's shorter than
-/// [`PATIENCE`] so that Ctrl+C still works soon, and a try that's cut short is made again.
+/// [`PATIENCE`] so that Ctrl+C still works soon. After a try that times out, the next ones use
+/// [`PATIENCE`] until one works, so a slow OpenRGB still recovers. Ctrl+C can take longer then.
 const QUICK: Duration = Duration::from_secs(1);
 /// A pause takes about [`UPDATE_GAP`]. If the time of day moved by more than this, the PC was
 /// probably asleep.
@@ -141,6 +143,10 @@ trait Outside {
     fn now(&self) -> Duration;
     /// The time of day, which moves on while the PC sleeps.
     fn clock(&self) -> SystemTime;
+    /// How long a normal try to recover waits for each reply.
+    fn quick(&self) -> Duration {
+        QUICK
+    }
     /// Waits for [`UPDATE_GAP`], through the client if it's connected.
     fn pause(&mut self, client: Option<&mut Client>) -> Result<(), Error>;
     fn say(&mut self, news: &str);
@@ -211,6 +217,8 @@ struct Run<O> {
     said: Link,
     /// When the list last changed.
     changed_at: Duration,
+    /// Whether a try to connect or to read the list timed out, and none has worked since.
+    slow: bool,
     /// When it can next connect.
     connect_at: Duration,
     /// When it can next read a changed list, after it last sent a device's mode. A refused mode
@@ -241,6 +249,7 @@ impl<O: Outside> Run<O> {
             link: Link::Ready,
             said: Link::Ready,
             changed_at: Duration::ZERO,
+            slow: false,
             connect_at: Duration::ZERO,
             set_up_at: Duration::ZERO,
             awake_at: None,
@@ -294,7 +303,12 @@ impl<O: Outside> Run<O> {
     /// have the latest colour.
     fn update(&mut self) -> Result<(), Error> {
         let now = self.outside.now();
-        self.client.set_timeout(QUICK);
+        let limit = if self.slow {
+            PATIENCE
+        } else {
+            self.outside.quick()
+        };
+        self.client.set_timeout(limit);
         match self.link {
             Link::Lost if now >= self.connect_at => {
                 self.connect_at = now.saturating_add(RETRY);
@@ -305,10 +319,14 @@ impl<O: Outside> Run<O> {
             }
             Link::Changed if now >= self.set_up_at.max(self.changed_at.saturating_add(SETTLED)) => {
                 let found = self.client.devices()?;
+                self.slow = false;
                 for follower in &mut self.followers {
                     match find(&found, &follower.name) {
                         Ok(device) => follower.device = Some(device.clone()),
-                        Err(problem) => follower.leave_out(problem, &mut self.outside),
+                        Err(problem) => {
+                            follower.device = None;
+                            follower.leave_out(problem, &mut self.outside);
+                        }
                     }
                 }
                 self.link = Link::Ready;
@@ -339,7 +357,9 @@ impl<O: Outside> Run<O> {
                 self.changed_at = self.outside.now();
                 "OpenRGB's list of devices changed, so Alien Light is reading it again.".to_owned()
             }
-            _ => {
+            kind => {
+                // A change that timed out, while the link was ready, had all of `PATIENCE`.
+                self.slow |= kind == ErrorKind::Timeout && self.link != Link::Ready;
                 self.link = Link::Lost;
                 format!(
                     "Alien Light lost OpenRGB: {error}. Check that OpenRGB is running and its \
@@ -516,14 +536,14 @@ impl Follower {
 mod tests {
     use std::{
         sync::atomic::AtomicBool,
-        time::{Duration, SystemTime},
+        time::{Duration, Instant, SystemTime},
     };
 
     use alien_light::{Load, UPDATE_GAP};
     use alien_light_openrgb::{Client, Error, ErrorKind};
     use alien_light_openrgb_fake::{Device, FakeServer, Fault, message, sample_devices};
 
-    use super::{Outside, Run, choose};
+    use super::{Outside, PATIENCE, QUICK, Run, choose};
 
     const IDLE: Option<[u8; 3]> = Some([0x2a, 0x5c, 0xff]);
     const BUSY: Option<[u8; 3]> = Some([0xa0, 0x20, 0xff]);
@@ -540,6 +560,7 @@ mod tests {
         server: FakeServer,
         now: Duration,
         clock: SystemTime,
+        quick: Duration,
         events: Vec<Event>,
         sent: Vec<Sent>,
         said: Vec<String>,
@@ -574,6 +595,10 @@ mod tests {
 
         fn clock(&self) -> SystemTime {
             self.clock
+        }
+
+        fn quick(&self) -> Duration {
+            self.quick
         }
 
         fn pause(&mut self, client: Option<&mut Client>) -> Result<(), Error> {
@@ -615,6 +640,7 @@ mod tests {
             server,
             now: Duration::ZERO,
             clock: SystemTime::now(),
+            quick: QUICK,
             events: events.to_vec(),
             sent: Vec::new(),
             said: Vec::new(),
@@ -712,6 +738,27 @@ mod tests {
         let (ended, stage, _) = play(&[50.0; 9], Fault::None, &[(2_000, update)]);
         assert_eq!(ended, Err(ErrorKind::TooOld));
         assert_eq!(stage.sent.len(), 4);
+    }
+
+    #[test]
+    fn a_slow_openrgb_gets_more_time_after_a_try_that_times_out() {
+        let started = Instant::now();
+        let slow = |stage: &mut Stage| {
+            stage.quick = Duration::from_millis(100);
+            stage.server.set_fault(Fault::Slow(stage.quick * 3 / 2));
+            stage.server.set_devices(list(&[(4, "One")]));
+        };
+        // One try has worked by now, so the next is quick again, and stopping doesn't wait long.
+        let silent = |stage: &mut Stage| {
+            stage.server.set_fault(Fault::Silent(0));
+            stage.server.set_devices(list(&[(4, "One")]));
+        };
+        let events: [Event; 2] = [(2_000, slow), (8_000, silent)];
+        let (_, stage, _) = play(&[50.0; 10], Fault::None, &events);
+        // The try at 5 seconds times out. The next connects at once, and the list has to settle.
+        assert_eq!(set_ups(&stage.sent[4..]), [(6_200, 4, BUSY)]);
+        assert_eq!(stage.server.connections(), 2);
+        assert!(started.elapsed() < PATIENCE, "{:?}", started.elapsed());
     }
 
     #[test]

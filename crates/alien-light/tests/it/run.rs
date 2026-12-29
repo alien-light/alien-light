@@ -12,6 +12,7 @@ use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices
 
 use crate::alien_light;
 
+#[cfg(unix)]
 const IDLE: Option<[u8; 3]> = Some([0x2a, 0x5c, 0xff]);
 
 /// The command `alien-light run`. It always names the fake server's port, because the program's
