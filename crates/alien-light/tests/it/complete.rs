@@ -26,10 +26,15 @@ fn offered_at(shell: &str, words: &[&str], index: Option<usize>) -> Vec<String> 
     );
     let mut command = alien_light();
     command.env(VARIABLE, shell).args(["--", "alien-light"]);
-    command.args(words).env("_CLAP_IFS", "\n").env(
-        "_CLAP_COMPLETE_INDEX",
-        index.unwrap_or(words.len()).to_string(),
-    );
+    command.args(words).env("_CLAP_IFS", "\n");
+    // The scripts for fish and PowerShell don't say which word it is.
+    if ["fish", "powershell"].contains(&shell) {
+        assert_eq!(index, None, "{shell} completes the last word");
+        command.env_remove("_CLAP_COMPLETE_INDEX");
+    } else {
+        let index = index.unwrap_or(words.len());
+        command.env("_CLAP_COMPLETE_INDEX", index.to_string());
+    }
     let text = printed(command.output().unwrap());
     // fish and PowerShell get a description after a tab, and zsh after a colon.
     let values = text.lines().map(|line| {
@@ -145,6 +150,62 @@ fn a_shell_that_does_not_match_the_names_gets_only_those_that_do() {
     for shell in ["bash", "powershell"] {
         let words = ["run", "--port", &port, "--device", "L"];
         assert_eq!(offered(shell, &words), ["Lamp"], "{shell}");
+    }
+}
+
+#[test]
+fn an_option_that_bash_split_at_its_equals_sign_counts() {
+    let server = FakeServer::start(named(&["Hub", "Lamp"]), Fault::None);
+    let port = server.port().to_string();
+    let all = ["Hub", "Lamp"];
+    // The words, the place of the one Tab was pressed in, and what's offered. bash replaces only
+    // that word, so a name comes without `--device=`.
+    let cases: [(&[&str], usize, &[&str]); 6] = [
+        // The script passes these words after `--device=` too, with an empty one for the `=`.
+        (&["run", "--port", "=", &port, "--device", ""], 6, &all),
+        (
+            &["run", "--port", "=", &port, "--device", "L"],
+            6,
+            &["Lamp"],
+        ),
+        (
+            &["run", "--port", "=", &port, "--device", "=", "L"],
+            7,
+            &["Lamp"],
+        ),
+        (
+            &[
+                "run", "--port", &port, "--device", "=", "Hub", "--device", "=", "",
+            ],
+            9,
+            &["Lamp"],
+        ),
+        (
+            &["run", "--device", "=", "L", "--port", "=", &port],
+            4,
+            &["Lamp"],
+        ),
+        (
+            &[
+                "run", "--device", "", "--device", "=", "'Hub'", "--port", "=", &port,
+            ],
+            3,
+            &["Lamp"],
+        ),
+    ];
+    for (words, index, expected) in cases {
+        let offered = offered_at("bash", words, Some(index));
+        assert_eq!(offered, expected, "{words:?}");
+    }
+}
+
+#[test]
+fn an_equals_sign_that_is_a_value_stays_in_the_other_shells() {
+    let server = FakeServer::start(named(&["=", "Hub"]), Fault::None);
+    let port = server.port().to_string();
+    let words = ["run", "--port", &port, "--device", "=", "--device", ""];
+    for shell in ["fish", "zsh"] {
+        assert_eq!(offered(shell, &words), ["Hub"], "{shell}");
     }
 }
 
