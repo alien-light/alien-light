@@ -272,7 +272,8 @@ impl<O: Outside> Run<O> {
     /// Devices that share a name are told apart only by their order in the list. A place there can
     /// mean a different device after a rescan, which is fine, because they all get the same colour.
     /// But what holds a device back, or says it still has to be left blue, could then be about any
-    /// of them, so it counts for each one with the name.
+    /// of them, so it counts for each one with the name. So the report of devices that couldn't be
+    /// set to blue can name one that was never changed, but never leaves out one that was.
     fn match_up(&mut self, found: &[Device]) {
         let mut old = mem::take(&mut self.followers);
         while let Some(first) = old.first() {
