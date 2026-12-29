@@ -7,11 +7,13 @@
 mod device;
 
 use std::{
+    collections::BTreeSet,
     io::{ErrorKind, Read, Write},
+    mem::DropGuard,
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     panic,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -61,6 +63,27 @@ pub struct Change {
     pub at: Instant,
 }
 
+/// What the fake server lists and does, which a test can change while it runs.
+#[derive(Debug)]
+struct State {
+    devices: Vec<Device>,
+    fault: Fault,
+    /// Whether it closes each connection at once, as if OpenRGB weren't there.
+    away: bool,
+    /// How many times a client has connected.
+    connections: usize,
+    /// The far end of the client's connection, so a test can send on it or close it.
+    client: Option<TcpStream>,
+    /// The devices whose per-LED mode was chosen since OpenRGB last started.
+    chosen: BTreeSet<u32>,
+    changes: Vec<Change>,
+}
+
+/// Holds the state, even after a failed check, whose panic the server passes on when it's dropped.
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A running fake server, which stops when it's dropped.
 ///
 /// Close the client's connection before then, because dropping this waits for the client.
@@ -71,7 +94,7 @@ pub struct FakeServer {
     /// connection takes about two seconds.
     _listener: Arc<TcpListener>,
     stopping: Arc<AtomicBool>,
-    changes: Arc<Mutex<Vec<Change>>>,
+    state: Arc<Mutex<State>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -93,19 +116,27 @@ impl FakeServer {
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stopping);
         let accepting = Arc::clone(&listener);
-        let changes = Arc::new(Mutex::new(Vec::new()));
-        let record = Arc::clone(&changes);
+        let state = Arc::new(Mutex::new(State {
+            devices,
+            fault,
+            away: false,
+            connections: 0,
+            client: None,
+            chosen: BTreeSet::new(),
+            changes: Vec::new(),
+        }));
+        let shared = Arc::clone(&state);
         let thread = thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
                 let (stream, _) = accepting.accept().expect("the client should connect");
-                serve(stream, &devices, &fault, &record);
+                serve(stream, &shared);
             }
         });
         Self {
             port,
             _listener: listener,
             stopping,
-            changes,
+            state,
             thread: Some(thread),
         }
     }
@@ -119,8 +150,44 @@ impl FakeServer {
     /// Returns each message that changes a device, in the order they arrived.
     #[must_use]
     pub fn changes(&self) -> Vec<Change> {
-        let changes = self.changes.lock();
-        changes.unwrap_or_else(PoisonError::into_inner).clone()
+        lock(&self.state).changes.clone()
+    }
+
+    /// Returns how many times a client has connected, even if it was turned away.
+    #[must_use]
+    pub fn connections(&self) -> usize {
+        lock(&self.state).connections
+    }
+
+    /// Does this wrong from now on.
+    pub fn set_fault(&self, fault: Fault) {
+        lock(&self.state).fault = fault;
+    }
+
+    /// Changes the list, and tells the client that it changed.
+    pub fn set_devices(&self, devices: Vec<Device>) {
+        let mut state = lock(&self.state);
+        state.devices = devices;
+        tell(&mut state, &message(0, 100, &[]));
+    }
+
+    /// Stops as OpenRGB does when someone closes it: it says the list changed, then closes the
+    /// connection. Until [`FakeServer::come_back`], it closes each new one at once.
+    pub fn go_away(&self) {
+        self.set_devices(Vec::new());
+        let mut state = lock(&self.state);
+        state.away = true;
+        if let Some(client) = state.client.take() {
+            let _ = client.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Starts again with these devices, none of which is in its per-LED mode.
+    pub fn come_back(&self, devices: Vec<Device>) {
+        let mut state = lock(&self.state);
+        state.devices = devices;
+        state.chosen.clear();
+        state.away = false;
     }
 }
 
@@ -139,37 +206,51 @@ impl Drop for FakeServer {
     }
 }
 
+/// Sends bytes to the client, if there is one. It can close at any time, so a failure to send
+/// isn't a fault.
+fn tell(state: &mut State, bytes: &[u8]) {
+    if let Some(client) = &mut state.client {
+        let _ = client.write_all(bytes);
+    }
+}
+
 /// Answers one client until it closes its connection.
-fn serve(mut stream: TcpStream, devices: &[Device], fault: &Fault, changes: &Mutex<Vec<Change>>) {
+fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
     stream
         .set_read_timeout(Some(PATIENCE))
         .expect("the time limit should be valid");
-    let version = match fault {
-        Fault::Version(version) => *version,
-        _ => PROTOCOL_VERSION,
-    };
+    {
+        let mut state = lock(shared);
+        state.connections += 1;
+        if state.away {
+            return;
+        }
+        state.client = stream.try_clone().ok();
+    }
+    // Closes this copy too, even if a check fails. Otherwise the client would wait for ever.
+    let _close = DropGuard::new(shared, |shared| lock(shared).client = None);
     let mut answering = true;
     while let Some((device, kind, payload)) = receive(&mut stream) {
-        let mut answer = answer(device, kind, &payload, version, devices, fault, changes);
+        let mut state = lock(shared);
+        let mut answer = answer(device, kind, &payload, &mut state);
         if !answering {
             continue;
         }
-        match fault {
-            Fault::Silent(silent) if *silent == kind => {
+        match state.fault.clone() {
+            Fault::Silent(silent) if silent == kind => {
                 answering = false;
                 continue;
             }
-            Fault::Slow(wait) => thread::sleep(*wait),
-            Fault::Raw(raw, bytes) if *raw == kind => {
+            Fault::Slow(wait) => thread::sleep(wait),
+            Fault::Raw(raw, bytes) if raw == kind => {
                 answering = false;
-                answer.clone_from(bytes);
+                answer = bytes;
             }
-            Fault::Dropped(dropped) if *dropped == kind => answer = message(0, 100, &[]),
-            Fault::Unasked(after, bytes) if *after == kind => answer.extend(bytes),
+            Fault::Dropped(dropped) if dropped == kind => answer = message(0, 100, &[]),
+            Fault::Unasked(after, bytes) if after == kind => answer.extend(bytes),
             _ => {}
         }
-        // The client can close at any time, so a failure to send isn't a fault.
-        let _ = stream.write_all(&answer);
+        tell(&mut state, &answer);
         if !answering {
             let _ = stream.shutdown(Shutdown::Write);
         }
@@ -204,15 +285,11 @@ fn receive(stream: &mut TcpStream) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// Checks one message, and returns what OpenRGB sends back.
-fn answer(
-    device: u32,
-    kind: u32,
-    payload: &[u8],
-    version: u32,
-    devices: &[Device],
-    fault: &Fault,
-    changes: &Mutex<Vec<Change>>,
-) -> Vec<u8> {
+fn answer(device: u32, kind: u32, payload: &[u8], state: &mut State) -> Vec<u8> {
+    let version = match state.fault {
+        Fault::Version(version) => version,
+        _ => PROTOCOL_VERSION,
+    };
     let mut answer = match kind {
         40 => {
             assert_eq!(
@@ -235,8 +312,8 @@ fn answer(
         }
         0 => {
             assert!(payload.is_empty(), "the request for the list has no data");
-            let count = u32::try_from(devices.len()).expect("a test has few devices");
-            let ids = devices.iter().map(|device| device.id);
+            let count = u32::try_from(state.devices.len()).expect("a test has few devices");
+            let ids = state.devices.iter().map(|device| device.id);
             let list: Vec<u8> = [count]
                 .into_iter()
                 .chain(ids)
@@ -247,24 +324,25 @@ fn answer(
         }
         1 => {
             assert!(payload.is_empty(), "the request for a device has no data");
-            let gone = matches!(fault, Fault::Vanished(id) if *id == device);
-            devices
+            let gone = matches!(state.fault, Fault::Vanished(id) if id == device);
+            state
+                .devices
                 .iter()
                 .find(|known| known.id == device && !gone)
                 .map(|known| message(device, 1, &describe(known)))
                 .unwrap_or_default()
         }
-        1050 | 1100 => change(device, kind, payload, devices, changes),
+        1050 | 1100 => change(device, kind, payload, state),
         _ => panic!("the fake server got message {kind}, which isn't one of the six it allows"),
     };
     if version >= 6 {
         // OpenRGB 1.1 reports success even when it's asked for the details of a device that's gone.
-        let status = match fault {
+        let status = match state.fault {
             Fault::Refused {
                 device: refused,
                 kind: at,
                 status,
-            } if (*refused, *at) == (device, kind) => *status,
+            } if (refused, at) == (device, kind) => status,
             _ => 0,
         };
         let acknowledged = [kind.to_le_bytes(), status.to_le_bytes()].concat();
@@ -275,30 +353,23 @@ fn answer(
 
 /// Checks and records a message that changes a device, and returns what OpenRGB tells every client
 /// about the change.
-fn change(
-    device: u32,
-    kind: u32,
-    payload: &[u8],
-    devices: &[Device],
-    changes: &Mutex<Vec<Change>>,
-) -> Vec<u8> {
+fn change(device: u32, kind: u32, payload: &[u8], state: &mut State) -> Vec<u8> {
     let at = Instant::now();
-    let mut changes = changes.lock().expect("no test should have failed yet");
-    let known = devices.iter().find(|known| known.id == device);
+    let known = state.devices.iter().find(|known| known.id == device);
     let known = known.expect("a change should be for a device in the list");
     let (colour, news) = if kind == 1100 {
         assert!(payload.is_empty(), "the choice of a mode has no data");
+        state.chosen.insert(device);
         (None, describe(known))
     } else {
-        let mut modes = changes.iter().filter(|change| change.colour.is_none());
         assert!(
-            modes.any(|change| change.device == device),
+            state.chosen.contains(&device),
             "the per-LED mode should be chosen before a colour is sent"
         );
         (Some(one_colour(payload, known.leds)), payload.to_vec())
     };
     let leds = payload.len().saturating_sub(6) / 4;
-    changes.push(Change {
+    state.changes.push(Change {
         device,
         colour,
         leds,
