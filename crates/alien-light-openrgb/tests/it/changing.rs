@@ -199,7 +199,7 @@ fn the_gap_holds_across_a_new_list_and_a_new_connection() {
     known[0].id = 8;
     server.go_away();
     server.come_back(known);
-    client.reconnect().unwrap();
+    client.reconnect(PATIENT).unwrap();
     let error = client.choose_led_mode(&devices[0]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ListChanged);
     let devices = client.devices().unwrap();

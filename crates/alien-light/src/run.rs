@@ -34,7 +34,8 @@ const RETRY: Duration = Duration::from_secs(5);
 const SETTLED: Duration = Duration::from_secs(1);
 /// How long to wait to connect again, and for each reply until the list is read. It's shorter than
 /// [`PATIENCE`] so that Ctrl+C still works soon. After a try that times out, the next ones use
-/// [`PATIENCE`] until one works, so a slow OpenRGB still recovers. Ctrl+C can take longer then.
+/// [`PATIENCE`] for each reply until one works, so a slow OpenRGB still recovers. Ctrl+C ends
+/// those early.
 const QUICK: Duration = Duration::from_secs(1);
 /// A pause takes about [`UPDATE_GAP`]. If the time of day moved by more than this, the PC was
 /// probably asleep.
@@ -57,8 +58,8 @@ pub(crate) fn run(port: u16, names: &[&String], mut out: impl Write) -> Result<i
     ctrlc::set_handler(move || stopping.store(true, Ordering::SeqCst))
         .context("Ctrl+C can't be handled, so nothing has changed. Start this again.")?;
 
-    let mut run = Run::new(client, chosen, Terminal(Instant::now()));
-    let ended = run.until_stopped(iter::repeat_with(|| meter.read()), &stop);
+    let mut run = Run::new(client, chosen, Terminal(Instant::now()), stop);
+    let ended = run.until_stopped(iter::repeat_with(|| meter.read()));
     let printed = out
         .write_all(run.counts().as_bytes())
         .and_then(|()| out.flush());
@@ -209,6 +210,8 @@ enum Link {
 
 struct Run<O> {
     client: Client,
+    /// Set when someone stops the program.
+    stop: Arc<AtomicBool>,
     outside: O,
     followers: Vec<Follower>,
     colour: Colour,
@@ -231,7 +234,7 @@ struct Run<O> {
 }
 
 impl<O: Outside> Run<O> {
-    fn new(client: Client, devices: Vec<Device>, outside: O) -> Self {
+    fn new(client: Client, devices: Vec<Device>, outside: O, stop: Arc<AtomicBool>) -> Self {
         let follower = |device: Device| Follower {
             name: device.name.clone(),
             device: Some(device),
@@ -244,6 +247,7 @@ impl<O: Outside> Run<O> {
         };
         Self {
             client,
+            stop,
             followers: devices.into_iter().map(follower).collect(),
             colour: IDLE,
             link: Link::Ready,
@@ -258,26 +262,18 @@ impl<O: Outside> Run<O> {
         }
     }
 
-    /// Follows `loads` until `stop` is set, then sends the idle colour to each device that can be
+    /// Follows `loads` until someone stops the program, then sends the idle colour to each device that can be
     /// reached. The only error is an OpenRGB that comes back too old.
-    fn until_stopped(
-        &mut self,
-        loads: impl Iterator<Item = Load>,
-        stop: &AtomicBool,
-    ) -> Result<(), Error> {
-        self.follow(loads, stop)?;
+    fn until_stopped(&mut self, loads: impl Iterator<Item = Load>) -> Result<(), Error> {
+        self.follow(loads)?;
         self.leave_idle()
     }
 
-    fn follow(
-        &mut self,
-        loads: impl Iterator<Item = Load>,
-        stop: &AtomicBool,
-    ) -> Result<(), Error> {
+    fn follow(&mut self, loads: impl Iterator<Item = Load>) -> Result<(), Error> {
         let mut fade = Fade::default();
         for load in loads {
             for _ in 0..UPDATES_PER_READING {
-                if stop.load(Ordering::SeqCst) {
+                if self.stop.load(Ordering::SeqCst) {
                     return Ok(());
                 }
                 if let Some(colour) = fade.update(load, self.outside.now()) {
@@ -303,16 +299,17 @@ impl<O: Outside> Run<O> {
     /// have the latest colour.
     fn update(&mut self) -> Result<(), Error> {
         let now = self.outside.now();
-        let limit = if self.slow {
-            PATIENCE
+        let quick = self.outside.quick();
+        if self.slow {
+            let stop = Arc::clone(&self.stop);
+            self.client.set_timeout(PATIENCE, Some(stop));
         } else {
-            self.outside.quick()
-        };
-        self.client.set_timeout(limit);
+            self.client.set_timeout(quick, None);
+        }
         match self.link {
             Link::Lost if now >= self.connect_at => {
                 self.connect_at = now.saturating_add(RETRY);
-                self.client.reconnect()?;
+                self.client.reconnect(quick)?;
                 self.link = Link::Changed;
                 self.changed_at = self.outside.now();
                 return Ok(());
@@ -334,7 +331,7 @@ impl<O: Outside> Run<O> {
             Link::Lost | Link::Changed => return Ok(()),
             Link::Ready => {}
         }
-        self.client.set_timeout(PATIENCE);
+        self.client.set_timeout(PATIENCE, None);
         for follower in &mut self.followers {
             let set_up_at = &mut self.set_up_at;
             follower.update(&mut self.client, self.colour, set_up_at, &mut self.outside)?;
@@ -406,6 +403,8 @@ impl<O: Outside> Run<O> {
     /// it waits for that to settle, but it doesn't wait for OpenRGB to come back.
     fn leave_idle(&mut self) -> Result<(), Error> {
         self.show(IDLE);
+        // `stop` is set, so it would end a long try at once. A quick one still gets its second.
+        self.slow = false;
         self.set_up_at = Duration::ZERO;
         let start = self.outside.now();
         let end = start.saturating_add(SETTLED).saturating_add(UPDATE_GAP);
@@ -535,7 +534,11 @@ impl Follower {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::atomic::AtomicBool,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
         time::{Duration, Instant, SystemTime},
     };
 
@@ -561,6 +564,7 @@ mod tests {
         now: Duration,
         clock: SystemTime,
         quick: Duration,
+        stop: Arc<AtomicBool>,
         events: Vec<Event>,
         sent: Vec<Sent>,
         said: Vec<String>,
@@ -641,18 +645,20 @@ mod tests {
             now: Duration::ZERO,
             clock: SystemTime::now(),
             quick: QUICK,
+            stop: Arc::default(),
             events: events.to_vec(),
             sent: Vec::new(),
             said: Vec::new(),
         };
-        std::thread::sleep(stage.play_events());
-        let mut run = Run::new(client, chosen, stage);
+        thread::sleep(stage.play_events());
+        let stop = Arc::clone(&stage.stop);
+        let mut run = Run::new(client, chosen, stage, stop);
         let loads = loads.iter().map(|&cpu| Load {
             cpu,
             gpu: None,
             memory: 0.0,
         });
-        let ended = run.until_stopped(loads, &AtomicBool::new(false));
+        let ended = run.until_stopped(loads);
         run.outside.note();
         let counts = run.counts();
         (ended.map_err(|error| error.kind()), run.outside, counts)
@@ -759,6 +765,53 @@ mod tests {
         assert_eq!(set_ups(&stage.sent[4..]), [(6_200, 4, BUSY)]);
         assert_eq!(stage.server.connections(), 2);
         assert!(started.elapsed() < PATIENCE, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn stopping_is_quick_while_a_slow_openrgb_is_given_more_time() {
+        fn hang(stage: &mut Stage, kind: u32) {
+            stage.quick = Duration::from_millis(100);
+            stage.server.go_away();
+            stage.server.set_fault(Fault::Silent(kind));
+            stage.server.come_back(list(&[(1, "One"), (2, "Two")]));
+        }
+        let no_version = |stage: &mut Stage| hang(stage, 40);
+        let no_list = |stage: &mut Stage| hang(stage, 0);
+        // Sets the flag while the next try waits, which takes real time.
+        let stop_soon = |stage: &mut Stage| {
+            let stop = Arc::clone(&stage.stop);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(200));
+                stop.store(true, Ordering::SeqCst);
+            });
+        };
+        // A quick try times out first. The longer one then waits for the version at 7 seconds, or
+        // for the list at 8, once that has settled.
+        let cases: [([Event; 2], u64); 2] = [
+            ([(2_000, no_version), (6_800, stop_soon)], 7_200),
+            ([(2_000, no_list), (7_800, stop_soon)], 8_200),
+        ];
+        for (events, end) in cases {
+            let started = Instant::now();
+            let (ended, stage, _) = play(&[50.0; 20], Fault::None, &events);
+            assert!(started.elapsed() < PATIENCE / 2, "{:?}", started.elapsed());
+            assert_eq!((ended, stage.milliseconds()), (Ok(()), end));
+            let last = "OpenRGB is away, so these devices couldn't be set to blue: One, Two.";
+            assert_eq!(stage.said.last().unwrap(), last);
+        }
+
+        // Stopping while the list settles still leaves a device blue, if OpenRGB answers in time.
+        let stop_now = |stage: &mut Stage| {
+            stage.quick = QUICK;
+            stage
+                .server
+                .set_fault(Fault::Slow(Duration::from_millis(100)));
+            stage.server.set_devices(list(&[(4, "One")]));
+            stage.stop.store(true, Ordering::SeqCst);
+        };
+        let events: [Event; 2] = [(2_000, no_list), (7_200, stop_now)];
+        let (_, stage, _) = play(&[50.0; 20], Fault::None, &events);
+        assert_eq!(set_ups(&stage.sent[4..]), [(8_200, 4, IDLE)]);
     }
 
     #[test]

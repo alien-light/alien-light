@@ -23,7 +23,10 @@ mod device;
 mod error;
 mod fields;
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
 
 use connection::Connection;
 pub use device::{Device, Zone};
@@ -49,23 +52,26 @@ impl Client {
     /// closes the connection, or sends something that breaks its protocol. [`Error::kind`] says
     /// which.
     pub fn connect(port: u16, timeout: Duration) -> Result<Self, Error> {
-        Connection::open(port, timeout).map(Self)
+        Connection::open(port, timeout, timeout, None).map(Self)
     }
 
     /// Closes the connection and opens a new one at the same port, whatever state the old one is in.
     /// Read the devices again after it, because a new OpenRGB can give an old ID to another device.
     ///
+    /// `connecting` limits how long it waits to connect. The limit for each reply stays as it was.
+    ///
     /// # Errors
     ///
     /// Returns an error for the same reasons as [`Client::connect`]. Until a later call works,
     /// everything else fails with [`ErrorKind::Disconnected`].
-    pub fn reconnect(&mut self) -> Result<(), Error> {
-        self.0.reopen()
+    pub fn reconnect(&mut self, connecting: Duration) -> Result<(), Error> {
+        self.0.reopen(connecting)
     }
 
-    /// Sets the limit for connecting, and for each reply, from now on.
-    pub fn set_timeout(&mut self, timeout: Duration) {
-        self.0.set_timeout(timeout);
+    /// Sets the limit for each reply from now on. Setting `stop` to true from another thread ends
+    /// a wait early, as [`ErrorKind::Timeout`].
+    pub fn set_timeout(&mut self, timeout: Duration, stop: Option<Arc<AtomicBool>>) {
+        self.0.set_timeout(timeout, stop);
     }
 
     /// Lists the devices that OpenRGB has found, in the order it gives them. A device that's

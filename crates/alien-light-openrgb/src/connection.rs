@@ -3,6 +3,10 @@ use std::{
     io::{self, Read, Write},
     mem,
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -36,7 +40,7 @@ const MAX_WAITS: u32 = 10;
 /// Each change can wear a device, and some ignore one that comes too soon after the last. So this
 /// is a safety rule, and it's here because every change goes through [`Connection::change`].
 const CHANGE_GAP: Duration = Duration::from_millis(200);
-/// How long to sleep between two looks for a message.
+/// How long to wait between two looks for a message, or for a request to stop waiting.
 const LOOK_GAP: Duration = Duration::from_millis(50);
 
 /// The only messages this client can send.
@@ -76,6 +80,8 @@ pub(crate) struct Connection {
     port: u16,
     stream: TcpStream,
     timeout: Duration,
+    /// Ends the wait for a reply early, once it's set.
+    stop: Option<Arc<AtomicBool>>,
     /// When the limits on a whole listing, or on one change, last started again.
     renewed: Instant,
     /// How many more bytes OpenRGB can send until they start again.
@@ -90,12 +96,20 @@ pub(crate) struct Connection {
 
 impl Connection {
     /// Connects to this computer, checks the version, and gives the client's name.
-    pub(crate) fn open(port: u16, timeout: Duration) -> Result<Self, Error> {
+    ///
+    /// `connecting` limits how long it waits to connect, and `timeout` how long for each reply.
+    pub(crate) fn open(
+        port: u16,
+        connecting: Duration,
+        timeout: Duration,
+        stop: Option<Arc<AtomicBool>>,
+    ) -> Result<Self, Error> {
         // `connect_timeout` and `set_write_timeout` reject zero.
+        let connecting = connecting.max(Duration::from_millis(1));
         let timeout = timeout.max(Duration::from_millis(1));
         let renewed = Instant::now();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let stream = TcpStream::connect_timeout(&address, timeout).map_err(|source| {
+        let stream = TcpStream::connect_timeout(&address, connecting).map_err(|source| {
             if is_timeout(&source) {
                 Repr::Timeout
             } else {
@@ -106,6 +120,7 @@ impl Connection {
             port,
             stream,
             timeout,
+            stop,
             renewed,
             allowance: MAX_LISTING,
             list: List {
@@ -121,18 +136,19 @@ impl Connection {
     }
 
     /// Closes this connection, and opens another that still knows when a device last changed.
-    pub(crate) fn reopen(&mut self) -> Result<(), Error> {
+    pub(crate) fn reopen(&mut self, connecting: Duration) -> Result<(), Error> {
         // It can be closed already. OpenRGB sees one client at a time either way.
         let _ = self.stream.shutdown(Shutdown::Both);
         let changed_before = self.last_change();
-        *self = Self::open(self.port, self.timeout)?;
+        *self = Self::open(self.port, connecting, self.timeout, self.stop.clone())?;
         self.changed_before = changed_before;
         Ok(())
     }
 
-    /// Sets the limit for each reply from now on.
-    pub(crate) fn set_timeout(&mut self, timeout: Duration) {
+    /// Sets the limit for each reply from now on, and what ends the wait early.
+    pub(crate) fn set_timeout(&mut self, timeout: Duration, stop: Option<Arc<AtomicBool>>) {
         self.timeout = timeout.max(Duration::from_millis(1));
+        self.stop = stop;
     }
 
     /// When OpenRGB answered the last change to any device, or the client gave up on an answer.
@@ -339,6 +355,7 @@ impl Connection {
         let listing = self.timeout.saturating_mul(MAX_WAITS);
         Replies {
             stream: &self.stream,
+            stop: self.stop.as_deref(),
             started: Instant::now(),
             timeout: self
                 .timeout
@@ -352,6 +369,7 @@ impl Connection {
 /// Reads from a stream until a time limit, however slowly the bytes arrive.
 struct Replies<'a> {
     stream: &'a TcpStream,
+    stop: Option<&'a AtomicBool>,
     started: Instant,
     timeout: Duration,
     allowance: &'a mut u32,
@@ -360,12 +378,24 @@ struct Replies<'a> {
 
 impl Read for Replies<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let left = self.timeout.saturating_sub(self.started.elapsed());
-        if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
+        loop {
+            let left = self.timeout.saturating_sub(self.started.elapsed());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            // Wait a little at a time only if something can end the wait. What has already
+            // arrived is still read, even once `stop` is set.
+            let wait = self.stop.map_or(left, |_| left.min(LOOK_GAP));
+            self.stream.set_read_timeout(Some(wait))?;
+            match self.stream.read(buffer) {
+                Err(error) if is_timeout(&error) => {
+                    if self.stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
+                        return Err(error);
+                    }
+                }
+                read => return read,
+            }
         }
-        self.stream.set_read_timeout(Some(left))?;
-        self.stream.read(buffer)
     }
 }
 
