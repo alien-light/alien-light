@@ -92,6 +92,12 @@
   when: later
   done-when: An agent given only the manual lists the devices and corrects a mistake in a positions file
 
+- id: build-skills
+  title: Agent skills that check the manual, the commands, and the performance
+  why: Tests can't tell whether an agent will understand the manual, or whether Alien Light uses too much of the PC to leave on
+  when: later
+  done-when: With only the fake OpenRGB server, the skills find a mistake planted in the manual, one in a command, and a planted slowdown
+
 - id: part-models
   title: Agents can model your hardware in Blender
   why: Nobody has every fan and case, so make adding one easy
@@ -152,6 +158,6 @@
 
 - id: own-skills
   title: Our own agent skills, evals, and roles
-  why: heelr's playbooks replace them
+  why: heelr's playbooks replace the ones that plan and carry out work. Skills that check Alien Light itself are planned
   when: dropped
   finished: 2026-12-27
