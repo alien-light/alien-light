@@ -143,7 +143,7 @@ mod tests {
                     let is_known = known.iter().any(|each| each.ends_with(&format!(" {code}")));
                     assert!(is_known, "{code}");
                 } else if code.starts_with("alien-light ") {
-                    let code = code.replace("\"Example Fan Hub\"", "Hub");
+                    let code = code.replace("'Example Fan Hub'", "Hub");
                     let words = code.split_whitespace();
                     let matches = cli().try_get_matches_from(words.clone()).unwrap();
                     let name = matches.subcommand_name().unwrap_or("alien-light");

@@ -26,7 +26,7 @@ Then run these in order. Only the last one changes a device:
 alien-light devices
 alien-light load
 alien-light run --dry-run
-alien-light run --device "Example Fan Hub"
+alien-light run --device 'Example Fan Hub'
 ```
 
 1. `alien-light devices` lists the devices OpenRGB has found.
