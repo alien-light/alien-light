@@ -18,7 +18,7 @@ use crate::meter::Meter;
 /// That's a reading each second. A fade takes 2 seconds, so reading more often would barely show.
 /// Each reading also costs far more than asking the fade does, and NVIDIA's driver averages a
 /// GPU's load over up to a second anyway.
-const UPDATES_PER_READING: u32 = 5;
+pub(crate) const UPDATES_PER_READING: u32 = 5;
 
 /// Reads the loads once, and describes them as text, or as JSON.
 pub(crate) fn once(as_json: bool) -> Result<String> {

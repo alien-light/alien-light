@@ -52,13 +52,3 @@ fn a_dry_run_starts_with_the_colour_now() {
     check_colour(colour);
     assert!(loads.starts_with("smoothed load ") && loads.contains("(latest: CPU "));
 }
-
-#[test]
-fn run_without_dry_run_is_an_error() {
-    let output = alien_light().arg("run").output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(output.stdout, b"");
-    let expected = "Error: Changing your devices isn't built yet, so nothing has changed. Add \
-                    --dry-run to see the colours that would be sent.\n";
-    assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
-}

@@ -12,26 +12,29 @@ use crate::untrusted::{clean, escape_json};
 ///
 /// Windows tries a closed port for about 2 seconds before it reports that nothing listens there.
 /// A shorter limit would call a missing OpenRGB slow.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+
+/// What to say when OpenRGB's list is empty.
+pub(crate) const NONE_FOUND: &str = "OpenRGB hasn't found any devices. Check that they're \
+                                     connected, then choose Rescan Devices in OpenRGB.";
 
 /// Lists the devices as text, or as JSON.
 pub(crate) fn list(port: u16, as_json: bool) -> Result<String> {
-    let devices = alien_light_openrgb::devices(port, PATIENCE).map_err(|error| {
-        let advice = advice(&error);
-        anyhow::Error::new(error).context(advice)
-    })?;
+    let devices = alien_light_openrgb::devices(port, PATIENCE).map_err(explain)?;
     if as_json {
         let list = json!({ "devices": devices.iter().map(to_json).collect::<Vec<_>>() });
         return Ok(escape_json(&format!("{list:#}\n")));
     }
     if devices.is_empty() {
-        return Ok(
-            "OpenRGB hasn't found any devices. Check that they're connected, then choose \
-                   Rescan Devices in OpenRGB.\n"
-                .to_owned(),
-        );
+        return Ok(format!("{NONE_FOUND}\n"));
     }
     Ok(devices.iter().map(to_text).collect::<Vec<_>>().join("\n"))
+}
+
+/// Puts what to do before what went wrong.
+pub(crate) fn explain(error: Error) -> anyhow::Error {
+    let advice = advice(&error);
+    anyhow::Error::new(error).context(advice)
 }
 
 /// Says what happened, then what to do.
@@ -51,6 +54,18 @@ fn advice(error: &Error) -> &'static str {
         ErrorKind::Damaged => {
             "The reply is damaged. Check that the port is OpenRGB's, restart OpenRGB, then try \
              again."
+        }
+        ErrorKind::Refused => {
+            "OpenRGB refused a change to a device, so Alien Light has stopped. Restart OpenRGB, \
+             then start this again."
+        }
+        ErrorKind::DeviceGone => {
+            "A device is gone from OpenRGB, so Alien Light has stopped. Check that it's connected, \
+             then start this again."
+        }
+        ErrorKind::ListChanged => {
+            "OpenRGB's list of devices changed, so Alien Light has stopped. Check the names with \
+             `alien-light devices`, then start this again."
         }
         _ => "The devices couldn't be listed. Restart OpenRGB, then try again.",
     }

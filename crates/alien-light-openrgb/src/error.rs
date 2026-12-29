@@ -1,6 +1,6 @@
 use std::{error, fmt, io};
 
-/// Why the devices couldn't be listed.
+/// Why the devices couldn't be listed or changed.
 #[derive(Debug)]
 pub struct Error(Box<Repr>);
 
@@ -18,6 +18,12 @@ pub enum ErrorKind {
     Disconnected,
     /// A reply breaks OpenRGB's protocol, or the replies add up to too much.
     Damaged,
+    /// OpenRGB refused a change. The connection still works.
+    Refused,
+    /// The device is no longer in OpenRGB. The connection still works.
+    DeviceGone,
+    /// OpenRGB's list of devices changed after it was read. The connection still works.
+    ListChanged,
 }
 
 #[derive(Debug)]
@@ -27,6 +33,9 @@ pub(crate) enum Repr {
     Timeout,
     Disconnected { source: io::Error },
     Damaged(&'static str),
+    Refused { status: u32 },
+    DeviceGone,
+    ListChanged,
 }
 
 impl Error {
@@ -39,6 +48,9 @@ impl Error {
             Repr::Timeout => ErrorKind::Timeout,
             Repr::Disconnected { .. } => ErrorKind::Disconnected,
             Repr::Damaged(_) => ErrorKind::Damaged,
+            Repr::Refused { .. } => ErrorKind::Refused,
+            Repr::DeviceGone => ErrorKind::DeviceGone,
+            Repr::ListChanged => ErrorKind::ListChanged,
         }
     }
 }
@@ -54,6 +66,11 @@ impl fmt::Display for Error {
             Repr::Timeout => f.write_str("OpenRGB took too long to answer"),
             Repr::Disconnected { .. } => f.write_str("the connection to OpenRGB closed early"),
             Repr::Damaged(how) => write!(f, "OpenRGB's reply is damaged: {how}"),
+            Repr::Refused { status } => {
+                write!(f, "OpenRGB refused a change, with status {status}")
+            }
+            Repr::DeviceGone => f.write_str("the device is gone from OpenRGB"),
+            Repr::ListChanged => f.write_str("OpenRGB's list of devices changed"),
         }
     }
 }
@@ -62,7 +79,12 @@ impl error::Error for Error {
     fn source(&self) -> Option<&(dyn error::Error + 'static)> {
         match &*self.0 {
             Repr::NotRunning { source, .. } | Repr::Disconnected { source } => Some(source),
-            Repr::TooOld { .. } | Repr::Timeout | Repr::Damaged(_) => None,
+            Repr::TooOld { .. }
+            | Repr::Timeout
+            | Repr::Damaged(_)
+            | Repr::Refused { .. }
+            | Repr::DeviceGone
+            | Repr::ListChanged => None,
         }
     }
 }

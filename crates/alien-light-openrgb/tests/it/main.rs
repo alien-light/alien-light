@@ -1,5 +1,6 @@
 //! Runs the client against a fake OpenRGB server.
 
+mod changing;
 mod failures;
 mod listing;
 

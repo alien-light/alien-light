@@ -1,11 +1,13 @@
 use std::{
+    collections::BTreeMap,
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
+    thread,
     time::{Duration, Instant},
 };
 
 use crate::{
-    error::{Error, Repr, is_timeout},
+    error::{Error, ErrorKind, Repr, is_timeout},
     fields::Fields,
 };
 
@@ -14,7 +16,8 @@ const PROTOCOL_VERSION: u32 = 6;
 const HEADER_SIZE: u32 = 16;
 const NAME: &[u8] = b"Alien Light\0";
 
-/// The most bytes OpenRGB can send in one listing, counting headers and skipped messages.
+/// The most bytes OpenRGB can send in one listing, or while the client waits for one change,
+/// counting headers and skipped messages.
 ///
 /// It's also the most OpenRGB allows in one message, so no message needs a limit of its own. A
 /// device takes a few kilobytes, so this fits hundreds of them. It leaves room for the messages
@@ -27,6 +30,14 @@ const MAX_DEVICES: u32 = 1024;
 /// so only a false or stuck one needs longer.
 const MAX_WAITS: u32 = 10;
 
+/// The shortest time between two changes to one device.
+///
+/// Each change can wear a device, and some ignore one that comes too soon after the last. So this
+/// is a safety rule, and it's here because every change goes through [`Connection::change`].
+const CHANGE_GAP: Duration = Duration::from_millis(200);
+/// How long to sleep between two looks for a message.
+const LOOK_GAP: Duration = Duration::from_millis(50);
+
 /// The only messages this client can send.
 #[derive(Clone, Copy)]
 enum Request {
@@ -34,10 +45,14 @@ enum Request {
     DeviceDetails = 1,
     ProtocolVersion = 40,
     ClientName = 50,
+    SetColours = 1050,
+    ChooseLedMode = 1100,
 }
 
 /// The number of the message that says OpenRGB has dealt with a request.
 const ACKNOWLEDGEMENT: u32 = 10;
+/// The number of the message that says OpenRGB's list of devices changed.
+const LIST_CHANGED: u32 = 100;
 
 /// A message from OpenRGB.
 struct Message {
@@ -50,9 +65,14 @@ struct Message {
 pub(crate) struct Connection {
     stream: TcpStream,
     timeout: Duration,
-    opened: Instant,
-    /// How many more bytes OpenRGB can send.
+    /// When the limits on a whole listing, or on one change, last started again.
+    renewed: Instant,
+    /// How many more bytes OpenRGB can send until they start again.
     allowance: u32,
+    /// Whether the list of devices has changed since it was read.
+    list_changed: bool,
+    /// When OpenRGB answered the last change to each device.
+    changed_at: BTreeMap<u32, Instant>,
 }
 
 impl Connection {
@@ -60,7 +80,7 @@ impl Connection {
     pub(crate) fn open(port: u16, timeout: Duration) -> Result<Self, Error> {
         // `connect_timeout` and `set_write_timeout` reject zero.
         let timeout = timeout.max(Duration::from_millis(1));
-        let opened = Instant::now();
+        let renewed = Instant::now();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let stream = TcpStream::connect_timeout(&address, timeout).map_err(|source| {
             if is_timeout(&source) {
@@ -73,8 +93,10 @@ impl Connection {
         let mut connection = Self {
             stream,
             timeout,
-            opened,
+            renewed,
             allowance: MAX_LISTING,
+            list_changed: false,
+            changed_at: BTreeMap::new(),
         };
         connection.check_version()?;
         connection.send(Request::ClientName, 0, NAME)?;
@@ -101,10 +123,18 @@ impl Connection {
         Ok(())
     }
 
+    /// Starts the limits on time and size again. They're for one listing or one change, so a
+    /// connection can stay open for days.
+    pub(crate) fn renew(&mut self) {
+        self.renewed = Instant::now();
+        self.allowance = MAX_LISTING;
+    }
+
     /// Asks for the IDs of the devices.
     pub(crate) fn device_ids(&mut self) -> Result<Vec<u32>, Error> {
         let list = self
-            .ask(Request::DeviceList, 0)?
+            .ask(Request::DeviceList, 0, &[])?
+            .0
             .ok_or(Repr::Damaged("the device list is missing"))?;
         let mut fields = Fields::new(&list);
         let count = fields.u32()?;
@@ -121,15 +151,108 @@ impl Connection {
 
     /// Asks for one device's details, or returns `None` if the device is gone.
     pub(crate) fn device_details(&mut self, id: u32) -> Result<Option<Vec<u8>>, Error> {
-        self.ask(Request::DeviceDetails, id)
+        // The status is success even for a device that's gone.
+        Ok(self.ask(Request::DeviceDetails, id, &[])?.0)
     }
 
-    /// Sends a request, and returns the payload of its reply.
+    /// Whether the list of devices has changed since it was read.
+    pub(crate) fn list_changed(&self) -> bool {
+        self.list_changed
+    }
+
+    /// Puts a device in the mode OpenRGB picks for a colour on each LED.
+    pub(crate) fn choose_led_mode(&mut self, device: u32) -> Result<(), Error> {
+        self.change(Request::ChooseLedMode, device, &[])
+    }
+
+    /// Sets each LED's colour, as red, green, and blue.
+    pub(crate) fn set_colours(&mut self, device: u32, colours: &[[u8; 3]]) -> Result<(), Error> {
+        let mut payload = vec![0; 4]; // The size, which counts itself.
+        let count = u16::try_from(colours.len()).unwrap_or(u16::MAX);
+        payload.extend(count.to_le_bytes());
+        payload.extend(
+            colours
+                .iter()
+                .flat_map(|&[red, green, blue]| [red, green, blue, 0]),
+        );
+        let size = u32::try_from(payload.len()).unwrap_or(u32::MAX);
+        if let Some(first) = payload.first_chunk_mut() {
+            *first = size.to_le_bytes();
+        }
+        self.change(Request::SetColours, device, &payload)
+    }
+
+    /// Sends a change to a device, once [`CHANGE_GAP`] has passed since the last one to it.
+    ///
+    /// The gap starts when OpenRGB answers a change. If it started when the change was sent, a slow
+    /// OpenRGB could accept two closer together. The answer means OpenRGB has accepted the change,
+    /// not that the device has it, and OpenRGB never says when it does. So a device that's still
+    /// busy with a slow write can get the next change as soon as that write ends.
+    fn change(&mut self, request: Request, device: u32, payload: &[u8]) -> Result<(), Error> {
+        if let Some(last) = self.changed_at.get(&device) {
+            self.read_for(CHANGE_GAP.saturating_sub(last.elapsed()))?;
+        }
+        self.renew();
+        let answer = self.ask(request, device, payload);
+        self.changed_at.insert(device, Instant::now());
+        match answer {
+            Ok((_, 0)) => Ok(()),
+            Ok((_, 4)) => Err(Repr::DeviceGone.into()),
+            Ok((_, status)) => Err(Repr::Refused { status }.into()),
+            // OpenRGB drops the changes that are waiting when its list changes.
+            Err(error) if self.list_changed && error.kind() == ErrorKind::Timeout => {
+                Err(Repr::ListChanged.into())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Reads what OpenRGB sends for at least `time`, so it never has to wait for this client.
+    pub(crate) fn read_for(&mut self, time: Duration) -> Result<(), Error> {
+        let started = Instant::now();
+        loop {
+            let waiting = self.has_message()?;
+            if waiting {
+                self.renew();
+                read_message(&mut self.replies())?;
+            }
+            // Read everything that's waiting, but not for ever if OpenRGB never pauses.
+            let elapsed = started.elapsed();
+            if (!waiting && elapsed >= time) || elapsed >= time.saturating_add(self.timeout) {
+                return Ok(());
+            }
+            if !waiting {
+                thread::sleep(time.saturating_sub(elapsed).min(LOOK_GAP));
+            }
+        }
+    }
+
+    /// Whether any part of a message has arrived. This doesn't wait for one, because a short time
+    /// limit on a read could end part-way through it.
+    fn has_message(&mut self) -> Result<bool, Error> {
+        self.stream.set_nonblocking(true)?;
+        let peeked = self.stream.peek(&mut [0]);
+        self.stream.set_nonblocking(false)?;
+        match peeked {
+            Ok(0) => Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+            Err(error) if is_timeout(&error) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Sends a request, and returns the payload of its reply, and the status OpenRGB gives.
     ///
     /// OpenRGB acknowledges each request after any reply to it. So an acknowledgement on its own
     /// means there's no reply to wait for.
-    fn ask(&mut self, request: Request, device: u32) -> Result<Option<Vec<u8>>, Error> {
-        self.send(request, device, &[])?;
+    fn ask(
+        &mut self,
+        request: Request,
+        device: u32,
+        payload: &[u8],
+    ) -> Result<(Option<Vec<u8>>, u32), Error> {
+        self.send(request, device, payload)?;
         let mut replies = self.replies();
         let mut reply = None;
         loop {
@@ -142,10 +265,10 @@ impl Connection {
             } else if message.kind == ACKNOWLEDGEMENT {
                 let mut fields = Fields::new(&message.payload);
                 let acknowledged = fields.u32()?;
-                fields.skip_u32s(1)?; // The status, which is success even for a missing device.
+                let status = fields.u32()?;
                 fields.finish()?;
                 if acknowledged == request as u32 {
-                    return Ok(reply);
+                    return Ok((reply, status));
                 }
             }
         }
@@ -158,7 +281,7 @@ impl Connection {
         Ok(self.stream.write_all(&message)?)
     }
 
-    /// Starts the time limit for one reply, which ends early if the whole listing's does.
+    /// Starts the time limit for one reply, which ends early if the one since [`Self::renew`] does.
     fn replies(&mut self) -> Replies<'_> {
         let listing = self.timeout.saturating_mul(MAX_WAITS);
         Replies {
@@ -166,8 +289,9 @@ impl Connection {
             started: Instant::now(),
             timeout: self
                 .timeout
-                .min(listing.saturating_sub(self.opened.elapsed())),
+                .min(listing.saturating_sub(self.renewed.elapsed())),
             allowance: &mut self.allowance,
+            list_changed: &mut self.list_changed,
         }
     }
 }
@@ -178,6 +302,7 @@ struct Replies<'a> {
     started: Instant,
     timeout: Duration,
     allowance: &'a mut u32,
+    list_changed: &'a mut bool,
 }
 
 impl Read for Replies<'_> {
@@ -208,6 +333,11 @@ fn read_message(replies: &mut Replies<'_>) -> Result<Message, Error> {
         .ok_or(Repr::Damaged("it's too big"))?;
     let mut payload = Vec::new();
     read_payload(replies, size, &mut payload)?;
+    if kind == Request::DeviceList as u32 {
+        *replies.list_changed = false; // The list includes any change before it.
+    } else if kind == LIST_CHANGED {
+        *replies.list_changed = true;
+    }
     Ok(Message {
         device,
         kind,
