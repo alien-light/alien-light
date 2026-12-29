@@ -67,6 +67,7 @@ fn to_json(device: &Device) -> Value {
         "name": device.name,
         "vendor": device.vendor,
         "description": device.description,
+        "location": device.location,
         "led_count": device.led_count,
         "zones": zones
             .map(|zone| json!({ "name": zone.name, "led_count": zone.led_count }))
@@ -92,11 +93,12 @@ fn to_text(device: &Device) -> String {
         format!("{}{mark}", clean(name))
     });
     format!(
-        "{}\n  Vendor:       {}\n  Description:  {}\n  LEDs:         {}\n  Zones:        {}\n  \
-         Modes:        {}\n",
+        "{}\n  Vendor:       {}\n  Description:  {}\n  Location:     {}\n  LEDs:         {}\n  \
+         Zones:        {}\n  Modes:        {}\n",
         clean(&device.name),
         clean(&device.vendor),
         clean(&device.description),
+        clean(&device.location),
         device.led_count,
         column(zones),
         column(modes),

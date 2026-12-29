@@ -21,6 +21,7 @@ fn reads_each_device_with_its_modes_and_zones() {
     assert_eq!(hub.name, "Fan Hub");
     assert_eq!(hub.vendor, "Example Fans");
     assert_eq!(hub.description, "A hub for four fans");
+    assert_eq!(hub.location, "HID: /dev/hidraw9");
     assert_eq!(hub.modes, ["Direct", "Rainbow", "Off"]);
     assert_eq!(hub.active_mode, Some(1));
     let zones: Vec<_> = hub
@@ -36,6 +37,7 @@ fn reads_each_device_with_its_modes_and_zones() {
 
     assert_eq!(lamp.id, 12);
     assert_eq!(lamp.name, "Desk Lamp");
+    assert_eq!(lamp.location, "I2C: /dev/i2c-9");
     assert!(lamp.modes.is_empty());
     assert!(lamp.zones.is_empty());
     assert_eq!(lamp.led_count, 0);
@@ -53,10 +55,11 @@ fn an_active_mode_that_does_not_exist_is_none() {
 }
 
 #[test]
-fn the_serial_number_and_location_are_not_kept() {
+fn the_serial_number_and_firmware_version_are_not_kept() {
     let found = format!("{:?}", list(sample_devices(), Fault::None));
-    assert!(found.contains("Fan Hub"), "{found}");
-    for hidden in ["SERIAL", "HID", "I2C", "/dev"] {
+    // OpenRGB sends the location straight after them, so a mix-up would show here.
+    assert!(found.contains("HID: /dev/hidraw9"), "{found}");
+    for hidden in ["SERIAL", "Firmware"] {
         assert!(!found.contains(hidden), "{hidden} is in {found}");
     }
 }

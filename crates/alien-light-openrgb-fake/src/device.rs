@@ -18,7 +18,7 @@ pub struct Device {
     pub description: String,
     /// The serial number, which Alien Light must never show.
     pub serial: String,
-    /// Where it's connected, which Alien Light must never show.
+    /// Where it's connected, which `alien-light devices` shows.
     pub location: String,
     /// The place in `modes` of the mode it's in.
     pub active_mode: i32,
