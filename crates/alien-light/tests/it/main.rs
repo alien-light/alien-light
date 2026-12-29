@@ -3,6 +3,7 @@
 mod failures;
 mod listing;
 mod load;
+mod manual;
 mod run;
 
 use std::process::{Command, Output};

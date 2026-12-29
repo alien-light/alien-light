@@ -25,9 +25,13 @@ use clap::{Arg, ArgAction, Command, value_parser};
 
 /// The port OpenRGB's server uses unless someone changes it.
 const OPENRGB_PORT: &str = "6742";
+/// What `--skill` prints, which tells an agent how to use the program.
+const MANUAL: &str = include_str!("../SKILL.md");
 
 fn main() -> Result<()> {
-    let output = match cli().get_matches().subcommand() {
+    let matches = cli().get_matches();
+    let output = match matches.subcommand() {
+        None if matches.get_flag("skill") => MANUAL.to_owned(),
         Some(("devices", arguments)) => {
             let port = arguments
                 .get_one("port")
@@ -90,9 +94,16 @@ fn cli() -> Command {
     let run = Command::new("run")
         .about("Make the devices you name follow the load, until you press Ctrl+C")
         .args([device, port, dry_run]);
+    let skill = Arg::new("skill")
+        .long("skill")
+        .action(ArgAction::SetTrue)
+        .help("Print a manual for agents, in Markdown");
+    // `subcommand_required` would reject `--skill` by itself. Without arguments, it's still the
+    // help that shows.
     Command::new("alien-light")
         .about("Makes a PC's lighting follow what the PC is doing")
-        .subcommand_required(true)
+        .arg(skill)
+        .args_conflicts_with_subcommands(true)
         .arg_required_else_help(true)
         .subcommands([devices, load, run])
 }
@@ -110,7 +121,42 @@ fn printed(result: io::Result<()>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::cli;
+    use std::collections::BTreeSet;
+
+    use super::{MANUAL, cli};
+
+    /// Clap adds `help` and `--help` itself, so they don't count here.
+    #[test]
+    fn the_manual_and_the_readme_match_the_command_line() {
+        let program = cli();
+        let mut known = BTreeSet::new();
+        for command in program.get_subcommands().chain([&program]) {
+            let name = command.get_name();
+            known.insert(name.to_owned());
+            let options = command.get_arguments().filter_map(|each| each.get_long());
+            known.extend(options.map(|option| format!("{name} --{option}")));
+        }
+        for (text, is_manual) in [(MANUAL, true), (include_str!("../../../README.md"), false)] {
+            let mut named = BTreeSet::new();
+            for code in text.split(['`', '\n']).map(str::trim_end) {
+                if code.starts_with("--") && code != "---" {
+                    let is_known = known.iter().any(|each| each.ends_with(&format!(" {code}")));
+                    assert!(is_known, "{code}");
+                } else if code.starts_with("alien-light ") {
+                    let code = code.replace("\"Example Fan Hub\"", "Hub");
+                    let words = code.split_whitespace();
+                    let matches = cli().try_get_matches_from(words.clone()).unwrap();
+                    let name = matches.subcommand_name().unwrap_or("alien-light");
+                    named.insert(name.to_owned());
+                    let options = words.filter(|word| word.starts_with("--"));
+                    named.extend(options.map(|option| format!("{name} {option}")));
+                }
+            }
+            // The README names each subcommand, and leaves some options to the manual.
+            let mut missing = known.difference(&named);
+            assert_eq!(missing.find(|each| is_manual || !each.contains(' ')), None);
+        }
+    }
 
     #[test]
     fn the_port_is_openrgbs_unless_one_is_given() {

@@ -4,7 +4,41 @@ Alien is beautiful.
 
 Alien Light makes a PC's lighting follow what the PC is doing. One engine works out the colour at each point of a 3D scene, and sends it to the lights through [OpenRGB](https://openrgb.org). The first light source is how hard the PC is working, from blue when it's idle to red at full load. The next is the monitor's picture.
 
-It's in early development, and there's nothing to install yet. [roadmap.yaml](roadmap.yaml) says what's done and what's planned. It's built with the help of [Awesome Humans](https://awesome-humans.net) and an [Australian Cattle Dog](https://heelr.dev).
+It's in early development, and there's no release yet, but you can [build it and run it](#run-it). [roadmap.yaml](roadmap.yaml) says what's done and what's planned. It's built with the help of [Awesome Humans](https://awesome-humans.net) and an [Australian Cattle Dog](https://heelr.dev).
+
+## Run it
+
+You need:
+
+- [OpenRGB](https://openrgb.org) 1.0 or later, running on the same PC. On its SDK Server tab, choose Start Server.
+- [Rust](https://rustup.rs) and Git, to build it.
+- An NVIDIA GPU, only if you want the GPU's load to count.
+
+Build and install it from source:
+
+```sh
+git clone https://github.com/alien-light/alien-light.git
+cd alien-light
+cargo install --locked --path crates/alien-light
+```
+
+Then run these in order. Only the last one changes a device:
+
+```sh
+alien-light devices
+alien-light load
+alien-light run --dry-run
+alien-light run --device "Example Fan Hub"
+```
+
+1. `alien-light devices` lists the devices OpenRGB has found.
+2. `alien-light load` shows how hard the PC is working, and the colour that gives.
+3. `alien-light run --dry-run` prints each colour it would send, until you press Ctrl+C.
+4. `alien-light run` with `--device` makes a device follow the load. Write its name exactly as it's listed, and repeat `--device` for more.
+
+Press Ctrl+C to stop. Each device it changed, and can still reach, turns blue, the idle colour, and doesn't go back to the effect it had before.
+
+It's been tried on Linux with real devices, but not on Windows. For an AI agent, `alien-light --skill` prints a manual.
 
 ## Kudos
 
