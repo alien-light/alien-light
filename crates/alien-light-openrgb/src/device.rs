@@ -39,8 +39,9 @@ pub struct Zone {
 }
 
 // The layout comes from `RGBController/RGBController.cpp` in OpenRGB at `release_1.1`, commit
-// 8e16de27, and `takes_led_colours` follows `SetCustomMode` there. In that file, `GetModeDescriptionData` and `GetLEDDescriptionData` write `value` only below
-// protocol 6, so nothing here reads one.
+// 8e16de27, and `takes_led_colours` follows `SetCustomMode` there. In that file,
+// `GetModeDescriptionData` and `GetLEDDescriptionData` write `value` only below protocol 6, so
+// nothing here reads one.
 impl Device {
     /// Reads the details OpenRGB sent for the device `id`.
     pub(crate) fn read(id: u32, details: &[u8]) -> Result<Self, Error> {
