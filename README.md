@@ -50,4 +50,4 @@ Thank you to the developers of [OpenRGB](https://openrgb.org), and everyone who 
 
 [GPL-3.0-or-later](LICENSE).
 
-Alien is beautiful.
+<sub>*Alien is beautiful.*</sub>
