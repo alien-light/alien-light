@@ -20,7 +20,7 @@ Tab can complete the commands, the options, and the names of your devices. Set i
   source <(ALIEN_LIGHT_COMPLETE=zsh alien-light)
   ```
 
-- **PowerShell:** add this line to the file that `$PROFILE` names:
+- **PowerShell:** add this line to the file that `$PROFILE` names. Pressing Tab runs any command inside the line you've typed, such as `"$(calc)"`, so check a line you pasted before you press Tab.
 
   ```powershell
   $env:ALIEN_LIGHT_COMPLETE = "powershell"; alien-light | Out-String | Invoke-Expression; Remove-Item Env:ALIEN_LIGHT_COMPLETE
