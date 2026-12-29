@@ -44,15 +44,26 @@ jobs:
       - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: just@1.59.0
+          # Fail when the action lacks a version, rather than install it another way.
+          fallback: none
 
-      # Also keeps the tools that the next step builds, which takes minutes without a cache. The
-      # justfile names their versions, so a change to it saves a new cache.
+      - name: Read the check tools' versions from the justfile
+        id: check-tools
+        run: |
+          tools="$(just --evaluate check_tools)"
+          echo "tools=$tools" >> "$GITHUB_OUTPUT"
+
+      # Downloads each tool and compares it with the checksum in the action.
+      - name: Install the check tools
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: ${{ steps.check-tools.outputs.tools }}
+          fallback: none
+
+      # Keeps the project's own build. The tools are quick to download, so they stay out of it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ hashFiles('justfile') }}
-
-      - name: Install the check tools
-        run: just install-tools
+          cache-bin: false
 
       - name: Run every check
         run: just verify
