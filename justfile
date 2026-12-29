@@ -9,6 +9,9 @@ set windows-shell := ["bash.exe", "-euo", "pipefail", "-c"]
 # A comment inside a recipe is a note for the reviewer, so don't echo it.
 set ignore-comments
 
+# The Rust tools the checks need. CI reads this list too, so each version is only here.
+check_tools := "cargo-audit@0.23.0 cargo-deny@0.22.3 cargo-nextest@0.9.154"
+
 # List the recipes
 default:
     @just --list
@@ -44,7 +47,7 @@ deny:
 
 # Install the Rust tools into ~/.cargo/bin at the versions CI uses
 install-tools:
-    cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3 cargo-nextest@0.9.154
+    cargo install --locked {{ check_tools }}
 
 # Teach your shells to complete `alien-light` when you press Tab, by asking the installed program
 install-completions:
