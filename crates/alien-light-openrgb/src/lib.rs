@@ -31,7 +31,7 @@ pub use error::{Error, ErrorKind};
 
 /// A connection to the OpenRGB on this computer.
 ///
-/// Each change waits until 200 ms after OpenRGB finished with the last one to the same device,
+/// Each change waits until 200 ms after OpenRGB answered the last one to the same device,
 /// whoever asks for it. While nothing changes, call [`Client::wait`] instead of sleeping.
 pub struct Client(Connection);
 

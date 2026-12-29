@@ -71,7 +71,7 @@ pub(crate) struct Connection {
     allowance: u32,
     /// Whether the list of devices has changed since it was read.
     list_changed: bool,
-    /// When OpenRGB finished with the last change to each device.
+    /// When OpenRGB answered the last change to each device.
     changed_at: BTreeMap<u32, Instant>,
 }
 
@@ -184,8 +184,10 @@ impl Connection {
 
     /// Sends a change to a device, once [`CHANGE_GAP`] has passed since the last one to it.
     ///
-    /// The gap starts when OpenRGB has finished with a change. If it started when the change was
-    /// sent, a slow OpenRGB could pass two on to the device closer together.
+    /// The gap starts when OpenRGB answers a change. If it started when the change was sent, a slow
+    /// OpenRGB could accept two closer together. The answer means OpenRGB has accepted the change,
+    /// not that the device has it, and OpenRGB never says when it does. So a device that's still
+    /// busy with a slow write can get the next change as soon as that write ends.
     fn change(&mut self, request: Request, device: u32, payload: &[u8]) -> Result<(), Error> {
         if let Some(last) = self.changed_at.get(&device) {
             self.read_for(CHANGE_GAP.saturating_sub(last.elapsed()))?;
