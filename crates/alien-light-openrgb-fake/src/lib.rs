@@ -55,6 +55,8 @@ pub struct Change {
     pub device: u32,
     /// The red, green, and blue every LED got, or `None` for a choice of the per-LED mode.
     pub colour: Option<[u8; 3]>,
+    /// How many LEDs it gave a colour.
+    pub leds: usize,
     /// When it arrived.
     pub at: Instant,
 }
@@ -188,9 +190,11 @@ fn receive(stream: &mut TcpStream) -> Option<(u32, u32, Vec<u8>)> {
     assert_eq!(&header[..4], b"ORGB", "a message should start with ORGB");
     let word = |at: usize| u32::from_le_bytes([0, 1, 2, 3].map(|byte| header[at + byte]));
     let (device, kind, size) = (word(4), word(8), word(12));
+    // The longest is a size, a count, and a colour for each LED, and the count has 16 bits.
+    let longest = 4 + 2 + 4 * u32::from(u16::MAX);
     assert!(
-        size <= 1024,
-        "Alien Light's messages are short, but this one has {size} bytes"
+        size <= longest,
+        "Alien Light's messages have at most {longest} bytes, but this one has {size}"
     );
     let mut payload = vec![0; size as usize];
     stream
@@ -293,7 +297,13 @@ fn change(
         );
         (Some(one_colour(payload, known.leds)), payload.to_vec())
     };
-    changes.push(Change { device, colour, at });
+    let leds = payload.len().saturating_sub(6) / 4;
+    changes.push(Change {
+        device,
+        colour,
+        leds,
+        at,
+    });
     message(device, 1150, &news)
 }
 

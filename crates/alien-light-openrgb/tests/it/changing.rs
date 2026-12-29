@@ -91,6 +91,25 @@ fn changes_to_one_device_are_never_too_close() {
 }
 
 #[test]
+fn every_led_of_a_big_device_gets_the_colour() {
+    // A hub with a full set of fans has 320, and the protocol can count no more than the last.
+    for leds in [320, u16::MAX] {
+        let mut known = sample_devices();
+        known[0].leds = leds;
+        let server = FakeServer::start(known, Fault::None);
+        let (mut client, devices) = connect(&server);
+        client.choose_led_mode(&devices[0]).unwrap();
+        client.set_colour(&devices[0], RED).unwrap();
+        let changes = server.changes();
+        let got: Vec<_> = changes
+            .iter()
+            .map(|each| (each.colour, each.leds))
+            .collect();
+        assert_eq!(got, [(None, 0), (Some(RED), leds.into())]);
+    }
+}
+
+#[test]
 fn a_status_other_than_success_is_an_error() {
     for (status, kind, text) in [
         (4, ErrorKind::DeviceGone, "the device is gone from OpenRGB"),
