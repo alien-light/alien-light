@@ -23,7 +23,10 @@ mod device;
 mod error;
 mod fields;
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
 
 use connection::Connection;
 pub use device::{Device, Zone};
@@ -32,7 +35,9 @@ pub use error::{Error, ErrorKind};
 /// A connection to the OpenRGB on this computer.
 ///
 /// Each change waits until 200 ms after OpenRGB answered the last one to the same device,
-/// whoever asks for it. While nothing changes, call [`Client::wait`] instead of sleeping.
+/// whoever asks for it, and that holds across [`Client::devices`] and [`Client::reconnect`]. Once
+/// OpenRGB says its list of devices changed, no change is sent until [`Client::devices`] has read
+/// the list again. While nothing changes, call [`Client::wait`] instead of sleeping.
 pub struct Client(Connection);
 
 impl Client {
@@ -47,7 +52,26 @@ impl Client {
     /// closes the connection, or sends something that breaks its protocol. [`Error::kind`] says
     /// which.
     pub fn connect(port: u16, timeout: Duration) -> Result<Self, Error> {
-        Connection::open(port, timeout).map(Self)
+        Connection::open(port, timeout, timeout, None).map(Self)
+    }
+
+    /// Closes the connection and opens a new one at the same port, whatever state the old one is in.
+    /// Read the devices again after it, because a new OpenRGB can give an old ID to another device.
+    ///
+    /// `connecting` limits how long it waits to connect. The limit for each reply stays as it was.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for the same reasons as [`Client::connect`]. Until a later call works,
+    /// everything else fails with [`ErrorKind::Disconnected`].
+    pub fn reconnect(&mut self, connecting: Duration) -> Result<(), Error> {
+        self.0.reopen(connecting)
+    }
+
+    /// Sets the limit for each reply from now on. Setting `stop` to true from another thread ends
+    /// a wait early, as [`ErrorKind::Timeout`].
+    pub fn set_timeout(&mut self, timeout: Duration, stop: Option<Arc<AtomicBool>>) {
+        self.0.set_timeout(timeout, stop);
     }
 
     /// Lists the devices that OpenRGB has found, in the order it gives them. A device that's
@@ -73,8 +97,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns an error if OpenRGB refuses or loses the change, takes too long, closes the
-    /// connection, or sends something that breaks its protocol.
+    /// Returns [`ErrorKind::ListChanged`], and sends nothing, if OpenRGB's list of devices has
+    /// changed since [`Client::devices`] read it. Otherwise, returns an error if OpenRGB refuses or
+    /// loses the change, takes too long, closes the connection, or sends something that breaks its
+    /// protocol.
     pub fn choose_led_mode(&mut self, device: &Device) -> Result<(), Error> {
         self.0.choose_led_mode(device.id)
     }
@@ -90,16 +116,24 @@ impl Client {
             .set_colours(device.id, &vec![colour; device.led_count.into()])
     }
 
+    /// Returns when the last change that was sent to any device was answered, or failed. A change
+    /// that fails without moving this was never sent.
+    #[must_use]
+    pub fn last_change(&self) -> Option<Instant> {
+        self.0.last_change()
+    }
+
     /// Waits for at least `time`, and reads what OpenRGB sends in that time.
     ///
     /// # Errors
     ///
-    /// Returns [`ErrorKind::ListChanged`] if OpenRGB's list of devices has changed since
-    /// [`Client::devices`] read it. Otherwise, returns an error if OpenRGB closes the connection
-    /// or sends something that breaks its protocol.
+    /// Returns [`ErrorKind::ListChanged`] once for each time it notices that OpenRGB's list of
+    /// devices has changed since [`Client::devices`] read it, so a caller can wait for the list to
+    /// settle. Otherwise, returns an error if OpenRGB closes the connection or sends something that
+    /// breaks its protocol.
     pub fn wait(&mut self, time: Duration) -> Result<(), Error> {
         self.0.read_for(time)?;
-        if self.0.list_changed() {
+        if self.0.take_list_change() {
             return Err(error::Repr::ListChanged.into());
         }
         Ok(())

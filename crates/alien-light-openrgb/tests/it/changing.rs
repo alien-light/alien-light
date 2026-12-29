@@ -143,22 +143,79 @@ fn a_status_other_than_success_is_an_error() {
 }
 
 #[test]
-fn waiting_notices_a_changed_list() {
+fn waiting_notices_a_changed_list_once() {
     // The fake server says the list changed before each list too, and that isn't news.
     let server = FakeServer::start(sample_devices(), Fault::None);
     let (mut client, _) = connect(&server);
     client.wait(Duration::from_millis(100)).unwrap();
-    drop(client);
 
-    let changed = Fault::Unasked(1100, message(0, 100, &[]));
-    let server = FakeServer::start(sample_devices(), changed);
-    let (mut client, devices) = connect(&server);
-    client.choose_led_mode(&devices[0]).unwrap();
+    server.set_devices(sample_devices());
     let error = client.wait(Duration::from_millis(100)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::ListChanged);
     assert_eq!(error.to_string(), "OpenRGB's list of devices changed");
-    // The devices still there can still be changed.
-    client.set_colour(&devices[0], BLUE).unwrap();
+    client.wait(Duration::from_millis(100)).unwrap();
+}
+
+#[test]
+fn nothing_is_sent_once_the_list_changes_until_it_is_read_again() {
+    // The news comes with the answer to the hub's mode. So the hub's colour finds it during the
+    // gap, and the other device's mode, which has no gap to wait out, finds it too.
+    let mut known = sample_devices();
+    known[1] = fake::Device {
+        id: 9,
+        ..known[0].clone()
+    };
+    let changed = Fault::Unasked(1100, message(0, 100, &[]));
+    for other_first in [false, true] {
+        let server = FakeServer::start(known.clone(), changed.clone());
+        let (mut client, devices) = connect(&server);
+        client.choose_led_mode(&devices[0]).unwrap();
+        for step in 0..3 {
+            let result = if other_first == (step == 0) {
+                client.choose_led_mode(&devices[1])
+            } else {
+                client.set_colour(&devices[0], RED)
+            };
+            assert_eq!(result.unwrap_err().kind(), ErrorKind::ListChanged);
+        }
+        // Being told about it doesn't make the old list good again.
+        client.wait(Duration::ZERO).unwrap_err();
+        client.set_colour(&devices[0], RED).unwrap_err();
+        assert_eq!(server.changes().len(), 1);
+
+        let devices = client.devices().unwrap();
+        client.set_colour(&devices[0], RED).unwrap();
+        assert_eq!(server.changes().len(), 2);
+    }
+}
+
+#[test]
+fn the_gap_holds_across_a_new_list_and_a_new_connection() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    // After a restart, the same device has another ID.
+    let mut known = sample_devices();
+    known[0].id = 8;
+    server.go_away();
+    server.come_back(known);
+    client.reconnect(PATIENT).unwrap();
+    let error = client.choose_led_mode(&devices[0]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ListChanged);
+    let devices = client.devices().unwrap();
+    client.choose_led_mode(&devices[0]).unwrap();
+
+    server.set_devices(sample_devices());
+    let devices = client.devices().unwrap();
+    client.choose_led_mode(&devices[0]).unwrap();
+
+    let changes = server.changes();
+    let ids: Vec<_> = changes.iter().map(|change| change.device).collect();
+    assert_eq!(ids, [7, 8, 7]);
+    for pair in changes.windows(2) {
+        let gap = pair[1].at - pair[0].at;
+        assert!(gap >= GAP, "{gap:?}");
+    }
 }
 
 #[test]
