@@ -1,6 +1,6 @@
 # Complete with Tab
 
-Tab can complete the commands, the options, and the names of your devices. Set it up once for your shell, after you've installed `alien-light`:
+Tab can complete `alien-light` commands, their options, and the names of your devices. Set it up once for your shell, after you've [installed the program](../README.md#run-it):
 
 - **fish:** put this line in `~/.config/fish/completions/alien-light.fish`:
 
