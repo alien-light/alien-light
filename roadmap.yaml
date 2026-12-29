@@ -38,21 +38,23 @@
   finished: 2026-12-28
   done-when: The page is live, still shows a picture without JavaScript or 3D graphics, and makes no third-party requests
 
-# Now
+# Done
 
 - id: load-glow
   title: The case glows with load
   why: The smallest thing worth leaving on
-  when: now
+  when: done
   done-when: Idle is blue and full load is red, for a whole evening
 
-# Next
+# Now
 
 - id: load-rises
   title: Load rises through the case
   why: Light that knows where each LED sits is what the plugins don't offer from hardware load
-  when: next
+  when: now
   done-when: A file names each part, such as the top fan's inner ring, and gives each LED a position. Load climbs from the bottom of the case to the top
+
+# Next
 
 - id: screen-light
   title: Light that follows the screen
