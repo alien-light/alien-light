@@ -181,7 +181,7 @@ struct Follower {
     ready: bool,
     /// Whether it has the latest colour.
     current: bool,
-    /// Whether it has ever been put in its per-LED mode, and still has to be left blue.
+    /// Whether it may have been put in its per-LED mode, and still has to be left blue.
     changed: bool,
     /// Why it's left out, once that's been said.
     problem: Option<Problem>,
@@ -213,7 +213,8 @@ struct Run<O> {
     changed_at: Duration,
     /// When it can next connect.
     connect_at: Duration,
-    /// When it can next set up the devices, after it last chose a device's mode.
+    /// When it can next read a changed list, after it last sent a device's mode. A refused mode
+    /// doesn't count, because [`Follower::retry_at`] already holds that device back.
     set_up_at: Duration,
     /// When to set them up a second time after waking.
     awake_at: Option<Duration>,
@@ -317,10 +318,8 @@ impl<O: Outside> Run<O> {
         }
         self.client.set_timeout(PATIENCE);
         for follower in &mut self.followers {
-            if follower.device.is_some() && !follower.ready {
-                self.set_up_at = now.saturating_add(RETRY);
-            }
-            follower.update(&mut self.client, self.colour, &mut self.outside)?;
+            let set_up_at = &mut self.set_up_at;
+            follower.update(&mut self.client, self.colour, set_up_at, &mut self.outside)?;
         }
         if mem::replace(&mut self.said, Link::Ready) == Link::Lost {
             self.outside.say("OpenRGB is back.");
@@ -471,6 +470,7 @@ impl Follower {
         &mut self,
         client: &mut Client,
         colour: Colour,
+        set_up_at: &mut Duration,
         outside: &mut impl Outside,
     ) -> Result<(), Error> {
         let Some(device) = &self.device else {
@@ -481,9 +481,15 @@ impl Follower {
         }
         let mut sent = Ok(());
         if !self.ready {
+            let before = client.last_change();
             sent = client.choose_led_mode(device);
             self.ready = sent.is_ok();
-            self.changed |= self.ready;
+            // A mode that was sent and not answered may still have reached the device.
+            let failed = sent.as_ref().err().map(Error::kind);
+            if client.last_change() != before && failed != Some(ErrorKind::Refused) {
+                *set_up_at = outside.now().saturating_add(RETRY);
+                self.changed |= failed != Some(ErrorKind::DeviceGone);
+            }
         }
         let sent =
             sent.and_then(|()| client.set_colour(device, [colour.red, colour.green, colour.blue]));
@@ -751,7 +757,9 @@ mod tests {
         assert!(stage.said[0].starts_with("OpenRGB's list of devices changed"));
         let shared = "Two is left out, because another device now has the same name.";
         assert!(stage.said[1].starts_with(shared), "{:?}", stage.said);
-        assert_eq!(set_ups(&stage.sent[..2]), [(5_000, 6, BUSY)]);
+        // Nothing was sent before the news, so only the list's own second holds it back. That
+        // starts at 200 ms, when the pause reports the news that the first change ran into.
+        assert_eq!(set_ups(&stage.sent[..2]), [(1_200, 6, BUSY)]);
         assert_eq!(stage.sent[2..], [(6_000, 6, IDLE)]);
     }
 
@@ -786,6 +794,46 @@ mod tests {
             assert!(counts.starts_with("One: 0 colour updates\n"), "{counts}");
             let told = stage.said.iter().filter(|said| said.contains(news));
             assert_eq!(told.count(), 1, "{fault:?}: {:?}", stage.said);
+        }
+    }
+
+    #[test]
+    fn a_refused_device_does_not_hold_the_others_back() {
+        let refused = Fault::Refused {
+            device: 1,
+            kind: 1100,
+            status: 5,
+        };
+        let change = |stage: &mut Stage| {
+            let devices = list(&[(1, "One"), (4, "Two")]);
+            stage.server.set_devices(devices);
+        };
+        let (_, stage, _) = play(&[50.0; 12], refused, &[(8_000, change)]);
+        let (one, two): (Vec<Sent>, Vec<Sent>) = stage.sent.iter().partition(|sent| sent.1 == 1);
+        assert_eq!(one, [0, 5_000, 10_000].map(|at| (at, 1, None)));
+        assert_eq!(set_ups(&two[2..4]), [(9_000, 4, BUSY)]);
+    }
+
+    #[test]
+    fn only_a_device_that_may_have_changed_is_reported_as_not_blue() {
+        let refused = |status| Fault::Refused {
+            device: 1,
+            kind: 1100,
+            status,
+        };
+        let leave: Event = (0, |stage| stage.server.go_away());
+        let left = "OpenRGB is away, so these devices couldn't be set to blue: One.";
+        for (fault, events, expected) in [
+            // One's mode is sent and never answered. Two's isn't sent.
+            (Fault::Raw(1100, Vec::new()), &[][..], Some(left)),
+            (Fault::None, &[leave], None),
+            (refused(5), &[], None),
+            (refused(4), &[], None),
+        ] {
+            let (_, stage, _) = play(&[50.0], fault.clone(), events);
+            let mut said = stage.said.iter().map(String::as_str);
+            let said = said.find(|said| said.contains("set to blue"));
+            assert_eq!(said, expected, "{fault:?}");
         }
     }
 

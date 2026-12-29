@@ -23,7 +23,7 @@ mod device;
 mod error;
 mod fields;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use connection::Connection;
 pub use device::{Device, Zone};
@@ -108,6 +108,13 @@ impl Client {
     pub fn set_colour(&mut self, device: &Device, colour: [u8; 3]) -> Result<(), Error> {
         self.0
             .set_colours(device.id, &vec![colour; device.led_count.into()])
+    }
+
+    /// Returns when the last change that was sent to any device was answered, or failed. A change
+    /// that fails without moving this was never sent.
+    #[must_use]
+    pub fn last_change(&self) -> Option<Instant> {
+        self.0.last_change()
     }
 
     /// Waits for at least `time`, and reads what OpenRGB sends in that time.

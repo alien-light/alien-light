@@ -135,8 +135,8 @@ impl Connection {
         self.timeout = timeout.max(Duration::from_millis(1));
     }
 
-    /// When OpenRGB answered the last change to any device.
-    fn last_change(&self) -> Option<Instant> {
+    /// When OpenRGB answered the last change to any device, or the client gave up on an answer.
+    pub(crate) fn last_change(&self) -> Option<Instant> {
         self.changed_at
             .values()
             .copied()
