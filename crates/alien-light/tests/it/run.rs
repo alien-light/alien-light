@@ -52,21 +52,30 @@ fn a_wrong_name_changes_nothing_and_says_why() {
     let known = vec![
         device(1, "Good", direct, 3),
         device(2, "RAM", direct, 3),
-        device(3, "RAM", direct, 3),
+        device(3, "RAM", direct, 0),
         device(4, "Dark", direct, 0),
         device(5, "Whole", ("Direct", 2), 3),
         device(6, "Static", ("Static", 1), 3),
         device(7, "a\u{1b}[2J", direct, 3),
+        device(8, "Fan", direct, 3),
+        device(9, "Fan", ("Static", 1), 3),
     ];
-    let found =
-        "OpenRGB has found:\n  Good\n  RAM\n  RAM\n  Dark\n  Whole\n  Static\n  a\u{fffd}[2J";
+    let found = "OpenRGB has found:\n  Good\n  RAM\n  RAM\n  Dark\n  Whole\n  Static\n  \
+                 a\u{fffd}[2J\n  Fan\n  Fan";
     let no_mode = "has no mode that Alien Light can set each LED's colour in";
     for (names, reason) in [
         (&[][..], "No device is named"),
         (&[], found),
         (&["Good", "good"], "No device is named good"),
         (&["Good", "good"], found),
-        (&["Good", "RAM"], "2 devices are named RAM"),
+        (
+            &["Good", "RAM"],
+            "One of the 2 devices named RAM has no LEDs",
+        ),
+        (
+            &["Good", "Fan"],
+            "One of the 2 devices named Fan has no mode",
+        ),
         (&["Good", "Dark"], "Dark has no LEDs"),
         (&["Good", "Whole"], no_mode),
         (&["Good", "Static"], no_mode),
