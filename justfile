@@ -45,3 +45,41 @@ deny:
 # Install the Rust tools into ~/.cargo/bin at the versions CI uses
 install-tools:
     cargo install --locked cargo-audit@0.23.0 cargo-deny@0.22.3 cargo-nextest@0.9.154
+
+# Teach your shells to complete `alien-light` when you press Tab, by asking the installed program
+install-completions:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # An older alien-light answers with its help, and a shell would show that at every start.
+    script="$(ALIEN_LIGHT_COMPLETE=fish alien-light 2>/dev/null || true)"
+    if [[ "$script" != *ALIEN_LIGHT_COMPLETE* ]]; then
+        echo "install-completions: no alien-light on your PATH can complete. Run \`cargo install --locked --path crates/alien-light\` first" >&2
+        exit 1
+    fi
+    # Each line asks alien-light for its completions when the shell loads it, so it never goes stale.
+    write() {
+        if { [ -e "$1" ] || [ -L "$1" ]; } && [ "$(cat "$1" 2>/dev/null)" != "$2" ]; then
+            echo "left $1 as it is, because this recipe didn't write it"
+            return
+        fi
+        mkdir -p "$(dirname "$1")"
+        echo "$2" > "$1"
+        echo "installed $1"
+    }
+    if command -v fish >/dev/null; then
+        write "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/alien-light.fish" 'ALIEN_LIGHT_COMPLETE=fish alien-light | source'
+    fi
+    bash_line='eval "$(ALIEN_LIGHT_COMPLETE=bash alien-light)"'
+    # bash-completion 2 loads a command's file from its user folder at the first Tab. Without it,
+    # as on macOS's own bash and Git for Windows, nothing reads that folder.
+    loader=""
+    for prefix in /usr/share /usr/local/share /opt/homebrew/share; do
+        if [ -f "$prefix/bash-completion/bash_completion" ]; then loader="$prefix"; fi
+    done
+    if [ -n "$loader" ]; then
+        write "${BASH_COMPLETION_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion}/completions/alien-light" "$bash_line"
+    else
+        echo "bash: add this line to ~/.bashrc: $bash_line"
+    fi
+    echo 'zsh: add this line to ~/.zshrc, after compinit: source <(ALIEN_LIGHT_COMPLETE=zsh alien-light)'
+    echo 'PowerShell: add this line to the file $PROFILE names: $env:ALIEN_LIGHT_COMPLETE = "powershell"; alien-light | Out-String | Invoke-Expression; Remove-Item Env:ALIEN_LIGHT_COMPLETE'
