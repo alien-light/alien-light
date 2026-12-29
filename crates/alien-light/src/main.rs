@@ -83,7 +83,10 @@ fn cli() -> Command {
         .value_name("NAME")
         .action(ArgAction::Append)
         .conflicts_with("dry-run")
-        .help("A device to change, by its exact name in `alien-light devices`. Repeat it for more");
+        .help(
+            "Change every device that has this name, written exactly as in `alien-light devices`. \
+             Repeat it for more names",
+        );
     let run = Command::new("run")
         .about("Make the devices you name follow the load, until you press Ctrl+C")
         .args([device, port, dry_run]);
