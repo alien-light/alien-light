@@ -15,6 +15,11 @@ pub struct Device {
     pub vendor: String,
     /// What it is.
     pub description: String,
+    /// Where it's connected, such as `HID: /dev/hidraw9`, or empty if OpenRGB doesn't say.
+    ///
+    /// The text comes from OpenRGB untouched. It can change after the PC restarts, even when nothing
+    /// has moved, and when a USB device moves to another port.
+    pub location: String,
     /// The place in `modes` of the mode it's in, or `None` if OpenRGB gave one that isn't there.
     pub active_mode: Option<usize>,
     /// The names of its modes.
@@ -54,9 +59,8 @@ impl Device {
         let vendor = fields.text()?;
         let description = fields.text()?;
         fields.skip_text()?; // The firmware's version.
-        // The serial number and the location identify a person's hardware, so keep neither.
-        fields.skip_text()?;
-        fields.skip_text()?;
+        fields.skip_text()?; // The serial number, which identifies a person's hardware.
+        let location = fields.text()?;
 
         let mode_count = fields.u16()?;
         let active_mode = fields.i32()?;
@@ -89,6 +93,7 @@ impl Device {
             name,
             vendor,
             description,
+            location,
             active_mode,
             modes,
             takes_led_colours,
