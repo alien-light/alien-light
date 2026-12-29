@@ -81,7 +81,7 @@ fn changes_to_one_device_are_never_too_close() {
     let changes = server.changes();
     for id in [7, 9] {
         let own: Vec<_> = changes.iter().filter(|each| each.device == id).collect();
-        let colours: Vec<_> = own.iter().map(|change| change.colour).collect();
+        let colours: Vec<_> = own.iter().map(|change| change.colour()).collect();
         assert_eq!(colours, [None, Some(RED), Some(BLUE), Some(RED)]);
         for pair in own.windows(2) {
             let gap = pair[1].at - pair[0].at;
@@ -103,10 +103,35 @@ fn every_led_of_a_big_device_gets_the_colour() {
         let changes = server.changes();
         let got: Vec<_> = changes
             .iter()
-            .map(|each| (each.colour, each.leds))
+            .map(|each| (each.colour(), each.colours.as_ref().map(Vec::len)))
             .collect();
-        assert_eq!(got, [(None, 0), (Some(RED), leds.into())]);
+        assert_eq!(got, [(None, None), (Some(RED), Some(leds.into()))]);
     }
+}
+
+#[test]
+fn each_led_gets_its_own_colour() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    let colours: Vec<_> = (0..20).map(|led| [led, 100 + led, 200 + led]).collect();
+    client.set_led_colours(&devices[0], &colours).unwrap();
+    assert_eq!(server.changes()[1].colours, Some(colours));
+}
+
+#[test]
+fn a_wrong_number_of_colours_sends_nothing() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    for count in [0, 19, 21, usize::from(u16::MAX) + 21] {
+        let result = client.set_led_colours(&devices[0], &vec![RED; count]);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WrongCount);
+        let text = format!("the device has 20 LEDs, but {count} colours were given");
+        assert_eq!(error.to_string(), text);
+    }
+    assert_eq!(server.changes().len(), 1);
 }
 
 #[test]

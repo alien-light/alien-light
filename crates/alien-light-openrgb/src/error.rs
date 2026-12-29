@@ -24,6 +24,8 @@ pub enum ErrorKind {
     DeviceGone,
     /// OpenRGB's list of devices changed after it was read. The connection still works.
     ListChanged,
+    /// The caller gave more or fewer colours than the device has LEDs. The connection still works.
+    WrongCount,
 }
 
 #[derive(Debug)]
@@ -36,6 +38,7 @@ pub(crate) enum Repr {
     Refused { status: u32 },
     DeviceGone,
     ListChanged,
+    WrongCount { leds: u16, colours: usize },
 }
 
 impl Error {
@@ -51,6 +54,7 @@ impl Error {
             Repr::Refused { .. } => ErrorKind::Refused,
             Repr::DeviceGone => ErrorKind::DeviceGone,
             Repr::ListChanged => ErrorKind::ListChanged,
+            Repr::WrongCount { .. } => ErrorKind::WrongCount,
         }
     }
 }
@@ -71,6 +75,10 @@ impl fmt::Display for Error {
             }
             Repr::DeviceGone => f.write_str("the device is gone from OpenRGB"),
             Repr::ListChanged => f.write_str("OpenRGB's list of devices changed"),
+            Repr::WrongCount { leds, colours } => write!(
+                f,
+                "the device has {leds} LEDs, but {colours} colours were given"
+            ),
         }
     }
 }
@@ -84,7 +92,8 @@ impl error::Error for Error {
             | Repr::Damaged(_)
             | Repr::Refused { .. }
             | Repr::DeviceGone
-            | Repr::ListChanged => None,
+            | Repr::ListChanged
+            | Repr::WrongCount { .. } => None,
         }
     }
 }

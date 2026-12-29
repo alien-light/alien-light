@@ -112,8 +112,25 @@ impl Client {
     ///
     /// Returns an error for the same reasons as [`Client::choose_led_mode`].
     pub fn set_colour(&mut self, device: &Device, colour: [u8; 3]) -> Result<(), Error> {
-        self.0
-            .set_colours(device.id, &vec![colour; device.led_count.into()])
+        self.set_led_colours(device, &vec![colour; device.led_count.into()])
+    }
+
+    /// Sets each LED on a device to its own colour, given as red, green, and blue in the order of
+    /// the device's LEDs. Choose its mode with [`Client::choose_led_mode`] first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorKind::WrongCount`], and sends nothing, if there isn't one colour for each LED.
+    /// Otherwise, returns an error for the same reasons as [`Client::choose_led_mode`].
+    pub fn set_led_colours(&mut self, device: &Device, colours: &[[u8; 3]]) -> Result<(), Error> {
+        if colours.len() != usize::from(device.led_count) {
+            return Err(error::Repr::WrongCount {
+                leds: device.led_count,
+                colours: colours.len(),
+            }
+            .into());
+        }
+        self.0.set_colours(device.id, colours)
     }
 
     /// Returns when the last change that was sent to any device was answered, or failed. A change

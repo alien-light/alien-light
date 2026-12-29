@@ -585,7 +585,7 @@ mod tests {
 
     use alien_light::{Load, UPDATE_GAP};
     use alien_light_openrgb::{Client, Error, ErrorKind};
-    use alien_light_openrgb_fake::{Device, FakeServer, Fault, message, sample_devices};
+    use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, message, sample_devices};
 
     use super::{Outside, PATIENCE, QUICK, Run, choose};
 
@@ -621,7 +621,7 @@ mod tests {
             let (now, known) = (self.milliseconds(), self.sent.len());
             let new = self.server.changes().into_iter().skip(known);
             self.sent
-                .extend(new.map(|change| (now, change.device, change.colour)));
+                .extend(new.map(|change| (now, change.device, change.colour())));
         }
 
         /// Makes the events that are due happen, and returns how long their news takes to arrive.
@@ -756,7 +756,7 @@ mod tests {
         let (_, stage, counts) = play(&[0.0, 27.5, 27.5, 27.5, 27.5], Fault::None, &[]);
         let mut changes = stage.server.changes();
         changes.retain(|change| change.device == 1);
-        let colours: Vec<_> = changes.iter().filter_map(|change| change.colour).collect();
+        let colours: Vec<_> = changes.iter().filter_map(Change::colour).collect();
         let idle = [0x2a, 0x5c, 0xff];
         let fade = [[0x42, 0x50, 0xff], [0x59, 0x44, 0xff], [0x65, 0x3e, 0xff]];
         assert_eq!(colours, [&[idle][..], &fade, &[idle]].concat());
