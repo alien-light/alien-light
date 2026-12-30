@@ -119,7 +119,11 @@ fn silence_after_any_request_is_a_timeout() {
         let started = Instant::now();
         let error = devices(server.port(), Duration::from_millis(200)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Timeout, "message {kind}: {error}");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }
 
@@ -140,7 +144,11 @@ fn a_reply_that_trickles_in_is_a_timeout() {
     let started = Instant::now();
     let error = devices(port, Duration::from_millis(300)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Timeout, "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     server.join().unwrap();
 }
 
@@ -165,14 +173,16 @@ fn another_program_on_the_port_is_damaged() {
 
 #[test]
 fn a_size_or_count_that_is_too_big_is_damaged() {
-    check(Fault::Raw(0, claim(0, 8 * MIB + 1)), ErrorKind::Damaged);
+    // It fits the limit, but not with its header and the messages before it.
+    check(Fault::Raw(0, claim(0, 8 * MIB - 32)), ErrorKind::Damaged);
 
-    let count = message(0, 0, &u32::MAX.to_le_bytes());
-    let acknowledged = message(0, 10, &[0; 8]);
-    check(
-        Fault::Raw(0, [count, acknowledged].concat()),
-        ErrorKind::Damaged,
-    );
+    // The second has every ID it claims, so only the limit on devices stops it.
+    let ids: Vec<u8> = (0..1025_u32).flat_map(u32::to_le_bytes).collect();
+    let too_many = [&1025_u32.to_le_bytes()[..], &ids].concat();
+    for list in [&u32::MAX.to_le_bytes()[..], &too_many] {
+        let answer = [message(0, 0, list), message(0, 10, &[0; 8])].concat();
+        check(Fault::Raw(0, answer), ErrorKind::Damaged);
+    }
 }
 
 #[test]

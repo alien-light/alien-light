@@ -1073,7 +1073,7 @@ mod tests {
         Change, Device, FakeServer, Fault, Zone, message, sample_devices,
     };
 
-    use super::{Outside, PATIENCE, Plan, QUICK, Run, choose, wait_until_ready};
+    use super::{Link, Outside, PATIENCE, Plan, QUICK, Run, choose, wait_until_ready};
     use crate::{
         identify::ASKER,
         layout::Part,
@@ -1100,6 +1100,8 @@ mod tests {
         events: Vec<Event>,
         sent: Vec<Sent>,
         said: Vec<String>,
+        /// Whether the last pause was given a client to wait through.
+        connected: bool,
         /// Whether a device's LEDs can differ. `sent` then has only the first one's colour.
         by_layout: bool,
     }
@@ -1115,6 +1117,7 @@ mod tests {
                 events: events.to_vec(),
                 sent: Vec::new(),
                 said: Vec::new(),
+                connected: false,
                 by_layout,
             }
         }
@@ -1162,6 +1165,7 @@ mod tests {
 
         fn pause(&mut self, client: Option<&mut Client>) -> Result<(), Error> {
             self.note();
+            self.connected = client.is_some();
             self.now = self.now.saturating_add(UPDATE_GAP);
             self.clock = self.clock.checked_add(UPDATE_GAP).unwrap();
             let arriving = self.play_events();
@@ -1259,7 +1263,8 @@ mod tests {
         );
         // This closes the connection, which the server waits for.
         let error = ready.map(drop).err().map(|error| error.to_string());
-        assert!(stage.server.changes().is_empty());
+        let changes = stage.server.changes();
+        assert!(changes.is_empty(), "{changes:?}");
         (error, stage)
     }
 
@@ -1271,7 +1276,8 @@ mod tests {
         });
         let (error, stage) = wait_for(Vec::new(), &[one, both]);
         assert_eq!(error, None);
-        assert!((9_000..=10_000).contains(&stage.milliseconds()));
+        let ended = stage.milliseconds();
+        assert!((9_000..=10_000).contains(&ended), "{ended}");
         let says = |seconds, names| {
             format!(
                 "Alien Light is waiting up to {seconds} seconds for OpenRGB to find:\n  {names}\n\
@@ -1303,10 +1309,15 @@ mod tests {
         });
         let (error, stage) = wait_for(list(&[(1, "One")]), &[away, back]);
         assert_eq!(error, None);
-        assert!((12_000..=13_000).contains(&stage.milliseconds()));
+        let ended = stage.milliseconds();
+        assert!((12_000..=13_000).contains(&ended), "{ended}");
         let connections = stage.server.connections();
         assert!((8..=12).contains(&connections), "{connections}");
-        assert!(stage.said[1].contains("Check that it's running"));
+        assert!(
+            stage.said[1].contains("Check that it's running"),
+            "{:?}",
+            stage.said
+        );
         assert_eq!(stage.said.len(), 2, "{:?}", stage.said);
     }
 
@@ -1315,7 +1326,8 @@ mod tests {
         let mut known = list(&[(2, "Two")]);
         known[0].leds = 0;
         let (error, stage) = wait_for(known, &[]);
-        assert!(error.unwrap().starts_with("Two has no LEDs"));
+        let error = error.unwrap();
+        assert!(error.starts_with("Two has no LEDs"), "{error}");
         assert_eq!((stage.milliseconds(), stage.said.len()), (0, 0));
     }
 
@@ -1379,10 +1391,10 @@ mod tests {
         // The fade starts before 5 seconds have passed since the repeat was refused.
         let loads = [[50.0].as_slice(), &[95.0; 14]].concat();
         let (_, stage, _) = play(&loads, Fault::None, &[refused]);
+        let two = colours_to(&stage, 2);
         assert!(
-            colours_to(&stage, 2)
-                .iter()
-                .any(|sent| (1_001..6_000).contains(&sent.0))
+            two.iter().any(|sent| (1_001..6_000).contains(&sent.0)),
+            "{two:?}"
         );
         assert_eq!(times(&stage), [0, 1_000, 6_000, 11_000, 15_000]);
     }
@@ -1567,7 +1579,10 @@ mod tests {
         let [changed, lost, back] = stage.said.as_slice() else {
             panic!("{:?}", stage.said);
         };
-        assert!(changed.starts_with("OpenRGB's list of devices changed"));
+        assert!(
+            changed.starts_with("OpenRGB's list of devices changed"),
+            "{changed}"
+        );
         assert!(lost.starts_with("Alien Light lost OpenRGB"), "{lost}");
         assert_eq!(back, "OpenRGB is back.");
     }
@@ -1697,7 +1712,11 @@ mod tests {
             stage.server.set_devices(devices);
         };
         let (_, stage, _) = play(&[50.0; 6], Fault::None, &[(0, change)]);
-        assert!(stage.said[0].starts_with("OpenRGB's list of devices changed"));
+        assert!(
+            stage.said[0].starts_with("OpenRGB's list of devices changed"),
+            "{:?}",
+            stage.said
+        );
         assert_eq!(stage.said.len(), 1, "{:?}", stage.said);
         // Nothing was sent before the news, so only the list's own second holds it back. That
         // starts at 200 ms, when the pause reports the news that the first change ran into.
@@ -1807,6 +1826,58 @@ mod tests {
     }
 
     #[test]
+    fn only_the_last_blue_gets_the_short_time_limit() {
+        let stop_slowly = |stage: &mut Stage| {
+            stage.quick = Duration::from_millis(100);
+            let slow = Fault::Slow(Duration::from_millis(500));
+            stage.server.set_fault(slow);
+            stage.stop.store(true, Ordering::SeqCst);
+        };
+        let (ended, stage, _) = play(&[50.0; 20], Fault::None, &[(2_000, stop_slowly)]);
+        assert_eq!(ended, Ok(()));
+        // Each gets its first blue. The second to One takes too long, so Two's is never sent.
+        let blues = stage.sent[stage.sent.len() - 3..].iter();
+        let blues: Vec<_> = blues.map(|&(_, id, colour)| (id, colour)).collect();
+        assert_eq!(blues, [1, 2, 1].map(|id| (id, IDLE)));
+        assert_eq!(stage.said, [""; 0]);
+    }
+
+    /// A run that follows One, before its first turn.
+    fn start() -> Run<Stage> {
+        let server = FakeServer::start(list(&[(1, "One")]), Fault::None);
+        let mut client = Client::connect(server.port(), Duration::from_secs(10)).unwrap();
+        let found = client.devices().unwrap();
+        let stage = Stage::new(server, &[], false);
+        Run::new(client, Plan::named(&found), &found, stage, Arc::default())
+    }
+
+    #[test]
+    fn only_time_that_no_work_explains_counts_as_sleep() {
+        let mut run = start();
+        let away = Duration::from_secs(3);
+        // A slow answer moves both clocks.
+        run.outside.now += away;
+        run.outside.clock += away;
+        run.pause().unwrap();
+        assert_eq!(run.awake_at, None);
+        // Sleep can move only the time of day.
+        run.outside.clock += away;
+        run.pause().unwrap();
+        assert_eq!(run.awake_at, Some(run.outside.now + super::AWAKE));
+    }
+
+    #[test]
+    fn a_pause_does_not_wait_through_a_lost_connection() {
+        // A closed connection ends a wait at once, so the program would never rest.
+        let mut run = start();
+        for (link, connected) in [(Link::Ready, true), (Link::Lost, false)] {
+            run.link = link;
+            run.pause().unwrap();
+            assert_eq!(run.outside.connected, connected, "{link:?}");
+        }
+    }
+
+    #[test]
     fn stopping_reads_a_changed_list_but_does_not_wait_for_openrgb() {
         let move_one = |stage: &mut Stage| {
             let devices = list(&[(1, "Other"), (2, "Two"), (7, "One")]);
@@ -1897,7 +1968,7 @@ mod tests {
         let (stage, counts) = play_to_ram(&PAIR, &loads, refuse(1050), &[]);
         assert!(sent_to(&normal, 2).len() > 3, "{:?}", normal.sent);
         assert_eq!(sent_to(&stage, 2), sent_to(&normal, 2));
-        assert!(counts.contains(" 0  RAM (1 of 2)\n"));
+        assert!(counts.contains(" 0  RAM (1 of 2)\n"), "{counts}");
         let left_out = "RAM (1 of 2) is left out, because OpenRGB refused to change it.";
         assert!(stage.said[0].starts_with(left_out), "{:?}", stage.said);
 
@@ -2040,6 +2111,34 @@ mod tests {
     }
 
     #[test]
+    fn a_part_lights_its_own_leds_in_the_zone_it_names() {
+        let mut known = ram(1, LOW, 5);
+        let zone = |name: &str, leds| Zone {
+            name: name.to_owned(),
+            leds,
+            ..Zone::default()
+        };
+        known.zones = vec![zone("Ring", 2), zone("Bar", 3)];
+        // Two LEDs each, in another order than the device has them.
+        let place = |zone: &str, leds: &str, heights: [f64; 2]| {
+            let mut part = part("0x19", 0, 0.0);
+            part.target.zone = zone.to_owned();
+            part.target.leds = Leds::parse(leds).unwrap();
+            part.places = heights.map(|z| [0.0, 0.0, z]).to_vec();
+            part
+        };
+        let parts = vec![
+            place("Bar", "1-2", [0.0, 200.0]),
+            place("Ring", "0-1", [400.0, 0.0]),
+        ];
+        let plan = |found: &[_]| Plan::laid_out(parts, None, found).unwrap();
+        let (_, stage, _) = play_plan(vec![known], plan, &[50.0], Fault::None, &[], true);
+        // The bar's first LED is in no part, so it shows the whole load's colour.
+        let expected = vec![IDLE, FULL, BUSY, FULL, BUSY];
+        assert_eq!(leds_to(&stage, 1)[0], (0, expected));
+    }
+
+    #[test]
     fn a_sweep_sends_each_leds_colour_along_the_path() {
         // The low device's LEDs are 100 mm apart, and so are the high one's, 200 mm further up.
         let ends = [("0x19", 0.0), (HIGH, 200.0)];
@@ -2063,7 +2162,7 @@ mod tests {
             let expected = [low[0], low[1], second].map(Some).to_vec();
             assert_eq!(leds_to(&stage, 1)[0], (0, expected));
             assert_eq!(leds_to(&stage, 2)[0], (0, vec![IDLE; 2]));
-            assert!(leds_to(&stage, 3).is_empty());
+            assert_eq!(leds_to(&stage, 3), []);
         }
     }
 
@@ -2076,12 +2175,18 @@ mod tests {
             let mut sent = leds_to(&stage, id);
             let blue = (24_000, vec![IDLE; 2]);
             assert_eq!(sent.split_off(sent.len() - 2), [blue.clone(), blue]);
-            assert!(sent.windows(2).all(|two| two[1].0 - two[0].0 >= 200));
+            assert!(
+                sent.windows(2).all(|two| two[1].0 - two[0].0 >= 200),
+                "{sent:?}"
+            );
             // Only a repeat is the same as the one before. It comes a second later, even while the
             // other device's colours still change.
             let repeats = sent.windows(2).filter(|two| two[0].1 == two[1].1);
             let repeats: Vec<_> = repeats.collect();
-            assert!(repeats.iter().all(|two| two[1].0 - two[0].0 == 1_000));
+            assert!(
+                repeats.iter().all(|two| two[1].0 - two[0].0 == 1_000),
+                "{repeats:?}"
+            );
             let colours = repeats.iter().map(|two| two[0].1.clone());
             let expected = [IDLE, FULL, IDLE].map(|colour| vec![colour; 2]);
             assert_eq!(colours.collect::<Vec<_>>(), expected);
@@ -2092,7 +2197,8 @@ mod tests {
             let mut changes = stage.server.changes();
             changes.retain(|change| change.device == id);
             let gaps = changes.windows(2).map(|two| two[1].at - two[0].at);
-            assert!(gaps.min().unwrap() >= Duration::from_millis(200));
+            let least = gaps.min().unwrap();
+            assert!(least >= Duration::from_millis(200), "{least:?}");
         }
         // The low device is red first, and the high one is blue first.
         assert!(settled[0][1] + 800 <= settled[1][1], "{settled:?}");

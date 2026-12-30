@@ -1,7 +1,9 @@
 //! What the client reads when OpenRGB behaves.
 
 use alien_light_openrgb::{Device, devices};
-use alien_light_openrgb_fake::{self as fake, FakeServer, Fault, sample_devices};
+use alien_light_openrgb_fake::{
+    self as fake, FakeServer, Fault, describe, message, sample_devices,
+};
 
 use crate::PATIENT;
 
@@ -38,8 +40,8 @@ fn reads_each_device_with_its_modes_and_zones() {
     assert_eq!(lamp.id, 12);
     assert_eq!(lamp.name, "Desk Lamp");
     assert_eq!(lamp.location, "I2C: /dev/i2c-9");
-    assert!(lamp.modes.is_empty());
-    assert!(lamp.zones.is_empty());
+    assert_eq!(lamp.modes, [""; 0]);
+    assert_eq!(lamp.zones, []);
     assert_eq!(lamp.led_count, 0);
 }
 
@@ -74,7 +76,27 @@ fn a_map_too_big_for_its_size_field_is_read_past() {
 
 #[test]
 fn no_devices_is_an_empty_list() {
-    assert!(list(Vec::new(), Fault::None).is_empty());
+    assert_eq!(list(Vec::new(), Fault::None), []);
+}
+
+#[test]
+fn an_answer_about_another_device_is_passed_over() {
+    let [hub, lamp] = sample_devices().try_into().unwrap();
+    let acknowledged = message(7, 10, &[1, 0, 0, 0, 0, 0, 0, 0]);
+    let details = [
+        message(7, 1, &describe(&hub)),
+        message(12, 1, &describe(&lamp)),
+    ];
+    let answer = [details.concat(), acknowledged].concat();
+    let found = list(vec![hub], Fault::Raw(1, answer));
+    assert_eq!(found[0].name, "Fan Hub");
+}
+
+#[test]
+fn a_name_ends_at_its_first_zero_byte() {
+    let mut known = sample_devices();
+    known[0].name = "Fan\0Hub".to_owned();
+    assert_eq!(list(known, Fault::None)[0].name, "Fan");
 }
 
 #[test]

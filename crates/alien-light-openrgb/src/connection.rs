@@ -442,13 +442,13 @@ fn read_payload(stream: &mut impl Read, size: u32, payload: &mut Vec<u8>) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_LISTING, read_payload};
+    use super::{ErrorKind, MAX_LISTING, read_payload};
 
     #[test]
     fn a_claimed_huge_size_reserves_only_what_arrives() {
         let mut payload = Vec::new();
         let result = read_payload(&mut [1, 2, 3].as_slice(), MAX_LISTING, &mut payload);
-        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Disconnected);
         assert_eq!(payload, [1, 2, 3]);
         assert!(payload.capacity() < 1024, "{}", payload.capacity());
     }

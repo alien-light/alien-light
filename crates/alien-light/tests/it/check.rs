@@ -53,6 +53,17 @@ pub(crate) fn with_openrgb_closed<T>(run: impl FnOnce(u16) -> T) -> T {
     run(held.local_addr().unwrap().port())
 }
 
+/// Runs with the port of an OpenRGB that has no devices, so a file is only checked by itself.
+///
+/// Windows takes about 2 seconds to report a closed port. So a test of many files uses this, and
+/// leaves [`with_openrgb_closed`] to the few that check what's said about a closed port.
+pub(crate) fn with_no_devices<T>(run: impl FnOnce(u16) -> T) -> T {
+    let server = FakeServer::start(Vec::new(), Fault::None);
+    run(server.port())
+}
+
+const NO_DEVICES: &str = "OpenRGB hasn't found any devices. Check that they're connected, then \
+                          choose Rescan Devices in OpenRGB.\n";
 const CLOSED: &str = "OpenRGB isn't running, or its server is off. Start OpenRGB, then choose Start \
                       Server on its SDK Server tab.\n";
 
@@ -101,14 +112,14 @@ fn the_example_file_is_fine_with_and_without_openrgb() {
     let text = printed(check_file(server.port(), &example));
     let fine = "The file is fine, and fits your devices. Parts: 5. LEDs: 44.\n";
     assert_eq!(text, fine);
-    assert!(server.changes().is_empty());
+    assert!(server.changes().is_empty(), "{:?}", server.changes());
 
     let output = with_openrgb_closed(|port| check_file(port, &example));
     let fine = "The file is fine by itself, but the devices weren't checked. Parts: 5. LEDs: 44.\n";
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(text, format!("{fine}{CLOSED}"));
     assert_eq!(output.status.code(), Some(3));
-    assert!(output.stderr.is_empty());
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
 }
 
 #[test]
@@ -128,7 +139,7 @@ fn an_openrgb_that_cannot_list_devices_leaves_them_unchecked() {
 }
 
 /// The fields after the zone, then the start and the end of the error.
-const SHAPES: [(&str, &str, &str); 17] = [
+const SHAPES: [(&str, &str, &str); 21] = [
     ("", "missing field `leds`", ". Correct that field."),
     (
         "leds = [0, 1]\npiont = [1, 1, 1]",
@@ -181,6 +192,26 @@ const SHAPES: [(&str, &str, &str); 17] = [
         "Use a number above 0.",
     ),
     (
+        "leds = [0, 1]\nring = { centre = [9, 9, 9], radius = -5, facing = 'x', start = 0, clockwise = true }",
+        "its `radius` is -5.",
+        "Use a number above 0.",
+    ),
+    (
+        "leds = [0, 1]\nline = { from = [inf, 1, 1], to = [1, 1, 1] }",
+        "a number in its shape isn't finite.",
+        "Replace each `inf` and `nan`.",
+    ),
+    (
+        "leds = [0, 1]\nring = { centre = [9, inf, 9], radius = 1, facing = 'x', start = 0, clockwise = true }",
+        "a number in its shape isn't finite.",
+        "Replace each `inf` and `nan`.",
+    ),
+    (
+        "leds = [0, 1]\nring = { centre = [9, 9, 9], radius = inf, facing = 'x', start = 0, clockwise = true }",
+        "a number in its shape isn't finite.",
+        "Replace each `inf` and `nan`.",
+    ),
+    (
         "leds = [7, 0]\npoint = [1, 1, 1]",
         "its `leds` run backwards. Use `leds = [0, 7]`,",
         "and turn its shape round instead.",
@@ -215,14 +246,14 @@ const SHAPES: [(&str, &str, &str); 17] = [
 
 #[test]
 fn each_mistake_in_a_part_names_it_without_openrgb() {
-    with_openrgb_closed(|port| {
+    with_no_devices(|port| {
         for (fields, start, end) in SHAPES {
             let first = point("fine", "Hub", "One", "[0, 0]");
             let file = layout(&[first, part("top fan", "Hub", "Ring", fields)]);
             let text = error(check(port, "shapes", file));
             let start = format!("The file has a mistake:\n\nPart 2, top fan: {start}");
             assert!(text.starts_with(&start), "{text}");
-            let end = format!("{end}\n\nThe devices weren't checked. {CLOSED}");
+            let end = format!("{end}\n\nThe devices weren't checked. {NO_DEVICES}");
             assert!(text.ends_with(&end), "{text}");
         }
     });
@@ -263,7 +294,7 @@ fn each_part_that_does_not_fit_the_devices_is_named_and_nothing_is_sent() {
         assert!(text.ends_with(&end), "{text}");
         assert!(!text.contains("nothing has changed"), "{text}");
     }
-    assert!(server.changes().is_empty());
+    assert!(server.changes().is_empty(), "{:?}", server.changes());
 }
 
 #[test]
@@ -285,7 +316,8 @@ fn an_led_in_two_parts_names_both() {
     );
     // Without OpenRGB, the same names are enough to tell.
     let text = with_openrgb_closed(|port| error(check(port, "clash", layout(&same))));
-    assert!(text.starts_with(expected), "{text}");
+    let expected = format!("{expected}\nThe devices weren't checked. {CLOSED}");
+    assert_eq!(text, expected);
 
     // Two pieces of one location are the same device, and only OpenRGB can tell.
     let pieces = [
@@ -304,7 +336,7 @@ fn an_led_in_two_parts_names_both() {
         point("e", "Hub", "One", "[0, 0]"),
     ];
     printed(check(server.port(), "clash", layout(&apart)));
-    assert!(server.changes().is_empty());
+    assert!(server.changes().is_empty(), "{:?}", server.changes());
 }
 
 #[test]
@@ -396,6 +428,15 @@ fn a_file_over_a_limit_is_refused_before_openrgb_is_asked() {
     );
     printed(check(server.port(), "limits", filled(0)));
 
+    // Rounding puts one of these LEDs a hair past the side, which still counts as inside.
+    let line = "leds = [0, 5]\nline = { from = [0.1, 1, 1], to = [0.1, 1, 9] }";
+    let edge = part("a", "Hub", "Ring", line);
+    printed(check(
+        server.port(),
+        "limits",
+        format!("size = [0.1, 9, 9]\n{edge}"),
+    ));
+
     // The LEDs of every part count towards the limit.
     let long = [
         point("a", "Hub", "Ring", "[0, 5999]"),
@@ -431,11 +472,14 @@ fn a_file_that_makes_no_sense_says_where_and_prints_nothing_unsafe() {
             "Line 1 has a mistake: unknown field `\u{fffd}[2J \u{fffd}`,",
         ),
     ] {
-        let text = with_openrgb_closed(|port| error(check(port, "sense", contents)));
+        let text = with_no_devices(|port| error(check(port, "sense", contents)));
         assert!(text.starts_with(start), "{text}");
-        assert!(text.contains("Correct it, then check the file again."));
+        assert!(
+            text.contains("Correct it, then check the file again."),
+            "{text}"
+        );
     }
-    with_openrgb_closed(|port| {
+    with_no_devices(|port| {
         let text = error(check(port, "sense", b"\xff\xfe"));
         assert!(text.starts_with("The file isn't UTF-8 text."), "{text}");
         let text = error(check_file(port, Path::new("no-such\u{1b}.toml")));
@@ -444,7 +488,10 @@ fn a_file_that_makes_no_sense_says_where_and_prints_nothing_unsafe() {
         // The names in a part are cleaned too, and a layout has to have a size.
         let bad = "size = [1, 0, nan]\n[[part]]\nname = \"a\\u001b[2J\"\n\"\\u001b\" = 1";
         let text = error(check(port, "sense", bad));
-        assert!(text.contains("The layout's `size` needs three finite numbers above 0."));
+        assert!(
+            text.contains("The layout's `size` needs three finite numbers above 0."),
+            "{text}"
+        );
         let named = "Part 1, a\u{fffd}[2J: unknown field `\u{fffd}`";
         assert!(text.contains(named), "{text}");
     });
@@ -454,8 +501,16 @@ fn a_file_that_makes_no_sense_says_where_and_prints_nothing_unsafe() {
 fn a_list_with_too_many_or_too_few_numbers_is_a_mistake() {
     let fine = point("a", "Hub", "Ring", "[0, 7]");
     let ring = "radius = 1, facing = 'x', start = 0, clockwise = true }";
-    with_openrgb_closed(|port| {
-        for size in ["[100, 50, 200, 1]", "[100,5, 50, 200]", "[100, 50]", "[]"] {
+    with_no_devices(|port| {
+        for size in [
+            "[100, 50, 200, 1]",
+            "[100,5, 50, 200]",
+            "[100, 50]",
+            "[]",
+            "[inf, 50, 200]",
+            "[100, 0, 200]",
+            "[100, 50, -200]",
+        ] {
             let text = error(check(port, "count", format!("size = {size}\n{fine}")));
             let start = "The file has a mistake:\n\nThe layout's `size` needs three finite numbers";
             assert!(text.starts_with(start), "{size}: {text}");
@@ -498,7 +553,7 @@ fn text_that_is_too_long_is_a_mistake_that_does_not_print_it() {
         let rest = "leds = [0, 0]\npoint = [1, 1, 1]\n";
         layout(&[format!("[[part]]\n{}{rest}", fields.concat())])
     };
-    with_openrgb_closed(|port| {
+    with_no_devices(|port| {
         for field in ["name", "device", "zone", "location"] {
             // Two bytes each, because the limit counts characters.
             let output = check(port, "text", fields(field, &"é".repeat(500)));
@@ -524,10 +579,14 @@ fn text_that_is_too_long_is_a_mistake_that_does_not_print_it() {
 fn a_long_name_is_not_copied_for_each_part_that_shares_its_leds() {
     let mut parts = vec![point("a", "H", "R", "[0, 0]"); 500];
     parts[0] = point(&"n".repeat(200_000), "H", "R", "[0, 0]");
-    let text = with_openrgb_closed(|port| error(check(port, "copies", layout(&parts))));
+    let text = with_no_devices(|port| error(check(port, "copies", layout(&parts))));
     let start = "The file has 499 mistakes:\n\nPart 1: its `name` has 200000 characters,";
     assert!(text.starts_with(start), "{}", text.len());
-    assert!(text.contains("Part 3, a: LED 0 of R is also in Part 2, a."));
+    assert!(
+        text.contains("Part 3, a: LED 0 of R is also in Part 2, a."),
+        "{}",
+        text.len()
+    );
     assert!(text.len() < 5_000, "{}", text.len());
 }
 
@@ -535,7 +594,7 @@ fn a_long_name_is_not_copied_for_each_part_that_shares_its_leds() {
 fn what_the_toml_reader_quotes_is_cut_short() {
     let long = "n".repeat(100_000);
     let in_part = |rest: &str| layout(&[part("a", "Hub", "Ring", rest)]);
-    with_openrgb_closed(|port| {
+    with_no_devices(|port| {
         for (contents, start) in [
             (format!("{long} = 1"), "Line 1 has a mistake: unknown"),
             (format!("size = '{long}'"), "Line 1 has a mistake: invalid"),

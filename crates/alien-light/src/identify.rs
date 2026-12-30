@@ -187,13 +187,13 @@ mod tests {
     use std::{
         sync::atomic::{AtomicBool, Ordering},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use alien_light_openrgb::Client;
     use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, message, sample_devices};
 
-    use super::{ASKER, Leds, Target, light};
+    use super::{ASKER, Leds, PATIENCE, QUICK, Target, light, send_blue};
 
     // From DESIGN.md, and halfway between each two of them.
     const IDLE: [u8; 3] = [0x2a, 0x5c, 0xff];
@@ -283,13 +283,17 @@ mod tests {
             let [mode, colours, blue, again] = changes.as_slice() else {
                 panic!("{changes:?}");
             };
-            assert!(changes.iter().all(|change| change.device == 7));
+            assert!(
+                changes.iter().all(|change| change.device == 7),
+                "{changes:?}"
+            );
             assert_eq!(mode.colours, None);
             assert_eq!(colours.colours, Some(expected), "{zone} {leds}");
             assert_eq!(blue.colours, Some(vec![IDLE; 20]));
             assert_eq!(again.colours, blue.colours);
             for (before, after) in [(mode, colours), (blue, again)] {
-                assert!(after.at - before.at >= Duration::from_millis(200));
+                let gap = after.at - before.at;
+                assert!(gap >= Duration::from_millis(200), "{gap:?}");
             }
         }
     }
@@ -303,12 +307,18 @@ mod tests {
             // A whole location counts, though it's also a piece of the other one.
             (hidraw, hidraw[0], 1),
             (hidraw, "hidraw10", 2),
+            // A location is matched as it's shown, which can't hold a control character.
+            (["a\u{1b}1", "a\u{1b}12"], "a\u{fffd}1", 1),
+            (["a\u{1b}1", "a\u{1b}2"], "\u{fffd}2", 2),
         ] {
             let known = list(&[(1, "RAM", locations[0]), (2, "RAM", locations[1])]);
             let target = target("RAM", Some(piece), "Inner ring", "0");
             let (changes, error) = play(known, Fault::None, &target, |_| {});
             assert_eq!((changes.len(), error.as_str()), (4, ""));
-            assert!(changes.iter().all(|change| change.device == expected));
+            assert!(
+                changes.iter().all(|change| change.device == expected),
+                "{changes:?}"
+            );
         }
     }
 
@@ -333,10 +343,27 @@ mod tests {
             let target = target("RAM", piece, "Inner ring", "0-7");
             let (changes, error) = play(list(known), Fault::None, &target, event);
             assert_eq!(error, "");
-            assert!(changes[..2].iter().all(|change| change.device == 1));
+            assert!(
+                changes[..2].iter().all(|change| change.device == 1),
+                "{changes:?}"
+            );
             let blue = (2, Some(IDLE));
             assert_eq!(sent(&changes[2..]), [(2, None), blue, blue]);
         }
+    }
+
+    #[test]
+    fn a_list_that_keeps_changing_is_read_three_times_to_leave_the_device_blue() {
+        // The list changes again each time the mode is chosen, so the blue is never sent.
+        let keeps_changing: fn(&FakeServer) = |server| {
+            server.set_fault(Fault::Unasked(1100, message(0, 100, &[])));
+            server.set_devices(list(&[(2, "RAM", FIRST)]));
+        };
+        let target = target("RAM", None, "Inner ring", "0-7");
+        let known = list(&[(1, "RAM", FIRST)]);
+        let (changes, error) = play(known, Fault::None, &target, keeps_changing);
+        assert_eq!(sent(&changes[2..]), [(2, None); 3]);
+        assert!(error.starts_with("RAM couldn't be left blue"), "{error}");
     }
 
     #[test]
@@ -392,22 +419,35 @@ mod tests {
 
     #[test]
     fn a_refused_change_is_reported_and_nothing_stays_lit() {
-        let refused = |kind| Fault::Refused {
+        let refused_with = |kind, status| Fault::Refused {
             device: 1,
             kind,
-            status: 5,
+            status,
         };
+        let refused = |kind| refused_with(kind, 5);
         let hub = || list(&[(1, "Hub", FIRST)]);
         let target = target("Hub", None, "Inner ring", "0-7");
-        let (changes, error) = play(hub(), refused(1100), &target, |_| {});
-        assert!(error.starts_with("Hub couldn't be changed, so nothing has changed"));
-        assert_eq!(sent(&changes), [(1, None)]);
+        // The mode is refused, the device is gone, or the list changes before the mode is sent.
+        let changed = Fault::Unasked(1, message(0, 100, &[]));
+        for (fault, tries) in [(refused(1100), 1), (refused_with(1100, 4), 1), (changed, 0)] {
+            let (changes, error) = play(hub(), fault, &target, |_| {});
+            let start = "Hub couldn't be changed, so nothing has changed";
+            assert!(error.starts_with(start), "{error}");
+            assert_eq!(sent(&changes), vec![(1, None); tries]);
+        }
+
+        // The mode is never answered, so it may have reached the device.
+        let (_, error) = play(hub(), Fault::Raw(1100, Vec::new()), &target, |_| {});
+        assert!(error.contains("Hub couldn't be left blue"), "{error}");
 
         // The colours are refused, and then the server takes the blue.
         let (changes, error) = play(hub(), refused(1050), &target, |server| {
             server.set_fault(Fault::None);
         });
-        assert!(error.starts_with("The LEDs couldn't stay lit, so Hub is blue again"));
+        assert!(
+            error.starts_with("The LEDs couldn't stay lit, so Hub is blue again"),
+            "{error}"
+        );
         assert_eq!(sent(&changes[2..]), [(1, Some(IDLE)); 2]);
 
         // The colours are refused, and so is the blue.
@@ -430,6 +470,44 @@ mod tests {
         let (changes, error) = play(known, Fault::None, &target, changes);
         assert_eq!(error, "");
         assert_eq!(sent(&changes[2..]), [(1, Some(IDLE))]);
+    }
+
+    /// Leaves a device blue with a slow server that answers only the first of the two blues, and
+    /// returns how long that takes. It's `None` if the second blue arrived before the server went
+    /// silent, which can happen on a busy PC.
+    fn time_with_no_last_answer() -> Option<Duration> {
+        let server = FakeServer::start(list(&[(1, "Hub", FIRST)]), Fault::None);
+        let mut client = Client::connect(server.port(), PATIENCE).unwrap();
+        let hub = client.devices().unwrap().remove(0);
+        client.choose_led_mode(&hub).unwrap();
+        // This is longer than `QUICK`, so the first blue fails if it gets the short limit too.
+        server.set_fault(Fault::Slow(Duration::from_millis(1_500)));
+        thread::scope(|scope| {
+            let leaving = scope.spawn(|| {
+                let started = Instant::now();
+                let left = send_blue(&mut client, &hub);
+                (left.map_err(|error| error.kind()), started.elapsed())
+            });
+            while server.changes().len() < 2 && !leaving.is_finished() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            // The client waits 200 ms between the two, so the second has most likely not arrived.
+            server.set_fault(Fault::Silent(1050));
+            let is_in_time = server.changes().len() == 2;
+            let (left, took) = leaving.join().unwrap();
+            assert_eq!(left, Ok(()));
+            assert_eq!(sent(&server.changes()[1..]), [(1, Some(IDLE)); 2]);
+            is_in_time.then_some(took)
+        })
+    }
+
+    #[test]
+    fn the_last_blue_gets_only_the_short_time_limit() {
+        let took = (0..10).find_map(|_| time_with_no_last_answer());
+        let took = took.expect("the server should go silent before the last blue in 1 of 10 tries");
+        // The slow answer takes 1.5 seconds, and then the last blue gets all of `QUICK`.
+        let expected = QUICK * 5 / 2..QUICK * 5;
+        assert!(expected.contains(&took), "{took:?}");
     }
 
     #[test]

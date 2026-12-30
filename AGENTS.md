@@ -41,6 +41,42 @@ Alien Light runs on Linux and Windows. Don't call a shell from Rust code, don't 
 
 **Write for any space** in code, file formats, and messages about positions, because the lights can be in a room or a car too. Say layout, part, and the axes x, y, and z, not words for a PC case. PC words are fine in an example, and in what reads the PC, such as its load.
 
+## Tests
+
+Follow [the Rust testing opinion](https://awesome-humans.net/rust/opinions/testing/). This repository adds:
+
+- **Test what reaches a device against the fake server,** from `alien-light-openrgb-fake`. Give the client `server.port()`, or the program `--port`. Check what arrived with `server.changes()`, not only what the program printed.
+- **Use the made-up clock in `run.rs` for anything there that takes time.** Its `play` helper runs a load in made-up seconds, with events such as a restart of OpenRGB. The client still keeps changes to one device 200 ms apart in real time, so each one makes a test slower.
+- **Never depend on this PC's load.** Give the engine a load, or the program `--simulate-load`. A test that reads the real load has to pass whatever it is.
+- **Use a closed port only to test what's said about one,** because Windows takes about 2 seconds to report it. `with_no_devices` checks a layout by itself without one.
+- **Wait for the program with a helper from `tests/it/main.rs`,** which gives up and says why. Use `wait_until` for what it does, `wait_until_says` or `first_lines` for what it prints, and `ended` for its end. A bare loop or read hangs until nextest stops it.
+- **Name a test as a sentence that says what holds,** such as `a_repeat_never_goes_to_an_old_id`.
+- **Show the value in an `assert!`,** as in `assert!(gap >= GAP, "{gap:?}")`, so a failure in CI says what was wrong.
+
+### Seeing tests fail
+
+A test that has never failed proves nothing. Both rules come from [the .NET testing opinion](https://awesome-humans.net/dotnet/opinions/testing/#seeing-tests-fail).
+
+- **See each test fail on its assertion before you trust it.** Break the code it tests, once for each assertion, and check that it fails at that assertion's line. Then put the code back, and see it pass. Writing the test first isn't enough, because one that fails only since a function doesn't exist yet can pass whatever that function does. This is for a new or changed check, not a reworded message.
+- **Review a passing suite as the devil's advocate.** Write the simplest wrong code that still passes every test, then add a case that catches it. Look for a value that no test varies. The tests of `run --layout` once lit only the first zone of a device, so code that ignored where a zone starts would have lit the wrong LEDs, and every test still passed. Check the value in the middle of a round trip too, because two mistakes can cancel out.
+
+Broken code could reach real lights, so break it safely:
+
+- **Break a copy, never your worktree.** Copy only what Git tracks to a temporary folder, so nothing broken is committed or left in `target/`.
+- **Go into the copy before you build or test.** From your worktree, the same command tests the good code, so every wrong version looks as if it got past the tests.
+- **Keep the copy's build output apart from your worktree's,** by setting `CARGO_TARGET_DIR` to a folder in the copy. If it's already set to a shared folder, a broken `alien-light` would replace the good one there.
+- **Build and run it only where the real OpenRGB can't be reached.** On Linux, give it a network of its own. If you can't, don't run it.
+
+On Linux, start in your worktree:
+
+```sh
+copy="$(mktemp -d)"
+git ls-files -z | xargs -0 cp --parents --no-dereference --target-directory="$copy"
+cd "$copy"
+# Break the code here, and then:
+CARGO_TARGET_DIR="$copy/target" unshare -rn sh -c 'ip link set lo up && just test'
+```
+
 ## Hardware
 
 A wrong command can damage a device for good.

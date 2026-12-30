@@ -284,7 +284,8 @@ mod tests {
         for pair in colours.windows(2) {
             let [from, to] = pair else { unreachable!() };
             assert_ne!(from, to);
-            assert!(from.red <= to.red && from.green >= to.green && from.blue >= to.blue);
+            let rises = from.red <= to.red && from.green >= to.green && from.blue >= to.blue;
+            assert!(rises, "{from} goes back to {to}");
             // Blue changes the fastest: by 0xff - 0x3a over half of the way.
             assert!(from.blue - to.blue <= 40, "{from} jumps to {to}");
         }
@@ -387,6 +388,21 @@ mod tests {
         colours.extend(rest.iter().map(|(_, colour)| colour));
         check_rises(&colours);
         assert_eq!(colours.last(), Some(&FULL));
+    }
+
+    #[test]
+    fn a_time_that_goes_back_does_not_bring_an_update_or_a_load_forward() {
+        let mut fade = Fade::default();
+        assert_eq!(play(&mut fade, cpu(0.0), 1_000..1_001), [(1_000, IDLE)]);
+        // A GPU that turns up starts a fade at once, but still 200 ms after the last update.
+        assert_eq!(play(&mut fade, gpu(100.0), 0..1_200), []);
+
+        // Going over the same second again doesn't make a load last any longer.
+        let mut fade = idle();
+        play(&mut fade, cpu(0.0), 1..10_000);
+        let again = [9_000, 10_000].into_iter().cycle().take(20);
+        play(&mut fade, cpu(100.0), again);
+        assert_eq!(fade.smoothed_percent(), 0.0);
     }
 
     #[test]
@@ -567,7 +583,10 @@ mod tests {
             assert_eq!(updates, [(0, blue.clone())], "{sweep:?}, {count}");
         }
         let updates = replay_climb(Some(Direction::X), 200, &spike(2));
-        assert!(updates.iter().any(|(_, colours)| *colours != blue));
+        assert!(
+            updates.iter().any(|(_, colours)| *colours != blue),
+            "{updates:?}"
+        );
         assert_eq!(updates.last().unwrap().1, blue, "{updates:?}");
     }
 

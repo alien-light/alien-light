@@ -1,12 +1,12 @@
 //! What `alien-light identify` does to the devices, through a fake OpenRGB server.
 
 use std::process::{Command, Stdio};
-#[cfg(unix)]
-use std::{thread, time::Duration};
 
 use alien_light_openrgb_fake::{Device, FakeServer, Fault, Zone, sample_devices};
 
 use crate::alien_light;
+#[cfg(unix)]
+use crate::wait_until;
 
 /// The command `alien-light identify`. It always names the fake server's port, because the
 /// program's own default could reach real devices.
@@ -132,10 +132,8 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_device_blue() {
             "--leds",
             "0-1",
         ];
-        let child = identify(&server, &hub).spawn().unwrap();
-        while server.changes().len() < 2 {
-            thread::sleep(Duration::from_millis(10));
-        }
+        let mut child = identify(&server, &hub).spawn().unwrap();
+        wait_until(&mut child, || server.changes().len() >= 2);
         let output = crate::run::stop(child, signal);
         let text = "LEDs 0 to 1 of Outer ring on Fan Hub run from blue to red. Press Ctrl+C to \
                     stop.\n";

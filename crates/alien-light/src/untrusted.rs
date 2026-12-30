@@ -54,7 +54,10 @@ mod tests {
             assert_eq!(clean(&format!("a{character}")), "a\u{fffd}");
             let text = character.to_string();
             let json = escape_json(&serde_json::to_string(&text).unwrap());
-            assert!(json.is_ascii() && !json.contains(char::is_control));
+            assert!(
+                json.is_ascii() && !json.contains(char::is_control),
+                "{json:?}"
+            );
             assert_eq!(serde_json::from_str::<String>(&json).unwrap(), text);
         }
     }

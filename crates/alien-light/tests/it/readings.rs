@@ -1,17 +1,13 @@
 //! What `alien-light run --simulate-load` sends and says, whatever this computer's load is.
 
-use std::{
-    io::{BufRead, BufReader},
-    process::{Command, Stdio},
-    thread,
-    time::Duration,
-};
+use std::process::{Command, Stdio};
 
 use alien_light_openrgb_fake::{FakeServer, Fault, sample_devices};
 
 use crate::{
     alien_light,
     check::{in_file, layout, part},
+    first_lines, wait_until,
 };
 
 const NOTE: &str = "Alien Light is following a simulated load, not this PC's. To follow this PC's, \
@@ -33,16 +29,9 @@ fn run(server: &FakeServer, extra: &[&str]) -> Command {
 fn first_colours(extra: &[&str]) -> (Vec<[u8; 3]>, String) {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let mut child = run(&server, extra).spawn().unwrap();
-    let colours = loop {
-        if let Some(colours) = server.changes().into_iter().find_map(|each| each.colours) {
-            break colours;
-        }
-        if child.try_wait().unwrap().is_some() {
-            let errors = child.wait_with_output().unwrap().stderr;
-            panic!("it sent no colour: {}", String::from_utf8_lossy(&errors));
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
+    let first = || server.changes().into_iter().find_map(|each| each.colours);
+    wait_until(&mut child, || first().is_some());
+    let colours = first().unwrap();
     child.kill().unwrap();
     let errors = child.wait_with_output().unwrap().stderr;
     (colours, String::from_utf8(errors).unwrap())
@@ -82,14 +71,10 @@ fn nothing_is_said_about_a_simulated_load_without_one() {
 fn a_dry_run_follows_a_simulated_load_and_says_so() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let mut command = run(&server, &["--dry-run", "--simulate-load", "50"]);
-    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let line = lines.next().unwrap().unwrap();
-    child.kill().unwrap();
-    let errors = child.wait_with_output().unwrap().stderr;
+    let (lines, errors) = first_lines(&mut command, 1);
     let expected = "#a020ff  smoothed load 50% of the way to full (simulated: 50%)";
-    assert_eq!(line, expected);
-    assert_eq!(String::from_utf8(errors).unwrap(), NOTE);
+    assert_eq!(lines, [expected]);
+    assert_eq!(errors, NOTE);
     assert_eq!(server.connections(), 0);
 }
 
@@ -117,5 +102,5 @@ fn a_wrong_command_with_a_simulated_load_says_only_what_is_wrong() {
     }
     // Only the first one gets as far as looking for devices.
     assert_eq!(server.connections(), 1);
-    assert!(server.changes().is_empty());
+    assert!(server.changes().is_empty(), "{:?}", server.changes());
 }

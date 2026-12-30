@@ -290,7 +290,7 @@ fn printed(result: io::Result<()>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::{collections::BTreeSet, time::Duration};
 
     use alien_light::Direction::{MinusX, MinusY, X, Y};
 
@@ -339,6 +339,16 @@ mod tests {
             let matches = cli().try_get_matches_from(arguments).unwrap();
             let (_, devices) = matches.subcommand().unwrap();
             assert_eq!(devices.get_one::<u16>("port"), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn the_wait_is_30_seconds_unless_one_is_given() {
+        for (extra, expected) in [(&[][..], 30), (&["--wait", "5"], 5)] {
+            let arguments = [&["alien-light", "run", "--device", "Hub"], extra].concat();
+            let matches = cli().try_get_matches_from(arguments).unwrap();
+            let (_, run) = matches.subcommand().unwrap();
+            assert_eq!(run.get_one("wait"), Some(&Duration::from_secs(expected)));
         }
     }
 

@@ -1,14 +1,10 @@
 //! What the program prints about this computer's real load, whatever that is.
 
-use std::{
-    io::{BufRead, BufReader},
-    process::Stdio,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::alien_light;
+use crate::{alien_light, first_lines};
 
 /// Checks that `colour` is `#` and six hex digits.
 #[track_caller]
@@ -23,7 +19,8 @@ fn load_reads_this_computer() {
     let start = Instant::now();
     let output = alien_light().args(["load", "--json"]).output().unwrap();
     // The CPU's first reading is false, and the next one has to be this much later.
-    assert!(start.elapsed() >= Duration::from_millis(200));
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(200), "{took:?}");
     let errors = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{errors}");
     let facts: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -41,14 +38,12 @@ fn load_reads_this_computer() {
 #[test]
 fn a_dry_run_starts_with_the_colour_now() {
     let mut command = alien_light();
-    command.args(["run", "--dry-run"]).stdout(Stdio::piped());
-    let mut child = command.stderr(Stdio::null()).spawn().unwrap();
-    let mut line = String::new();
-    let read = BufReader::new(child.stdout.take().unwrap()).read_line(&mut line);
-    child.kill().unwrap();
-    child.wait().unwrap();
-    read.unwrap();
+    let (lines, _) = first_lines(command.args(["run", "--dry-run"]), 1);
+    let line = &lines[0];
     let (colour, loads) = line.split_once("  ").unwrap();
     check_colour(colour);
-    assert!(loads.starts_with("smoothed load ") && loads.contains("(latest: CPU "));
+    assert!(
+        loads.starts_with("smoothed load ") && loads.contains("(latest: CPU "),
+        "{line}"
+    );
 }

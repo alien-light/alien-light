@@ -244,6 +244,35 @@ fn the_gap_holds_across_a_new_list_and_a_new_connection() {
 }
 
 #[test]
+fn the_gap_starts_when_a_slow_openrgb_answers() {
+    let slow = Duration::from_millis(100);
+    let server = FakeServer::start(sample_devices(), Fault::Slow(slow));
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    client.set_colour(&devices[0], RED).unwrap();
+    // Each change is noted as it arrives, before the wait for its answer.
+    let changes = server.changes();
+    let gap = changes[1].at - changes[0].at;
+    assert!(gap >= GAP + slow, "{gap:?}");
+}
+
+#[test]
+fn a_change_after_a_long_quiet_time_gets_its_whole_time_limit() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let (mut client, devices) = connect(&server);
+    // A whole listing has 10 times the limit for a reply, and that mustn't run out in between.
+    client.set_timeout(GAP, None);
+    client.wait(GAP * 11).unwrap();
+    // Without an answer, a slow PC can't fail this, because it can only take longer.
+    server.set_fault(Fault::Silent(1100));
+    let started = Instant::now();
+    let changed = client.choose_led_mode(&devices[0]);
+    let took = started.elapsed();
+    assert_eq!(changed.unwrap_err().kind(), ErrorKind::Timeout);
+    assert!(took >= GAP, "{took:?}");
+}
+
+#[test]
 fn a_change_lost_to_a_changed_list_says_so() {
     // OpenRGB drops the changes it hasn't dealt with when the list changes.
     let server = FakeServer::start(sample_devices(), Fault::Dropped(1050));
