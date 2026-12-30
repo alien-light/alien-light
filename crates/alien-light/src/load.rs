@@ -1,5 +1,5 @@
 //! `alien-light load`, which shows how hard the PC is working, and `alien-light run --dry-run`,
-//! which shows the updates that would follow it.
+//! which shows the updates that would follow it, for one colour or for the LEDs in a layout.
 
 use std::{
     io::{self, Write},
@@ -7,11 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alien_light::{Fade, Load, UPDATE_GAP, load_colour};
+use alien_light::{Climb, Colour, Fade, Load, Point, UPDATE_GAP, colour_at, ends, load_colour};
 use anyhow::Result;
 use serde_json::json;
 
-use crate::meter::Meter;
+use crate::{layout::Part, meter::Meter};
 
 /// How many times to ask the fade for an update between two readings of the load.
 ///
@@ -31,31 +31,43 @@ pub(crate) fn once(as_json: bool) -> Result<String> {
 }
 
 /// Prints each update that would be sent, until the output closes or someone stops the program.
-/// It has no way to send one.
-pub(crate) fn dry_run(out: impl Write) -> Result<io::Result<()>> {
+/// It has no way to send one. The load climbs `parts`, if there are any.
+pub(crate) fn dry_run(parts: &[Part], out: impl Write) -> Result<io::Result<()>> {
     let mut meter = Meter::start()?;
     let start = Instant::now();
+    let parts = parts.iter().map(|part| (&*part.label, &*part.places));
     let loads = std::iter::repeat_with(|| meter.read());
     // Sleeping between calls, not until a set time, keeps each gap at least as long as the
     // fade needs. Otherwise a late call would make the next one too early, and skip it.
-    Ok(follow(loads, out, || {
+    Ok(climb(parts.collect(), loads, out, || {
         thread::sleep(UPDATE_GAP);
         start.elapsed()
     }))
 }
 
-/// Writes a line for each update as the colour follows `loads`. `wait` waits for [`UPDATE_GAP`],
-/// then returns the time.
-fn follow(
+/// Writes a line for each update as the colour follows `loads`, and a line below it for each part
+/// that changed. `parts` has each part's label, and where its LEDs are. `wait` waits for
+/// [`UPDATE_GAP`], then returns the time.
+fn climb(
+    parts: Vec<(&str, &[Point])>,
     loads: impl Iterator<Item = Load>,
     mut out: impl Write,
     mut wait: impl FnMut() -> Duration,
 ) -> io::Result<()> {
+    let places: Vec<Point> = parts
+        .iter()
+        .flat_map(|(_, places)| *places)
+        .copied()
+        .collect();
+    let climb = Climb::new(&places);
+    // Each part, with the colours that its LEDs showed last.
+    let mut parts: Vec<_> = parts.into_iter().map(|part| (part, Vec::new())).collect();
     let mut fade = Fade::default();
     let mut now = Duration::ZERO;
     for load in loads {
         for _ in 0..UPDATES_PER_READING {
-            if let Some(colour) = fade.update(load, now) {
+            if let Some(position) = fade.update_climb(load, now, &climb) {
+                let colour = colour_at(position);
                 let gpu = load.gpu.map_or("no reading".to_owned(), percent);
                 let (cpu, memory) = (percent(load.cpu), percent(load.memory));
                 let smoothed = percent(fade.smoothed_percent());
@@ -64,12 +76,30 @@ fn follow(
                     "{colour}  smoothed load {smoothed} of the way to full (latest: CPU {cpu}, \
                      GPU {gpu}, memory {memory})"
                 )?;
+                let mut colours = climb.colours(position);
+                for ((label, places), shown) in &mut parts {
+                    let next: Vec<Colour> = colours.by_ref().take(places.len()).collect();
+                    if next != *shown {
+                        writeln!(out, "  {:18}  {label}", from_lowest(places, &next))?;
+                        *shown = next;
+                    }
+                }
                 out.flush()?;
             }
             now = wait();
         }
     }
     Ok(())
+}
+
+/// Describes a part's colours by its lowest and highest LEDs, or by one if it's level.
+fn from_lowest(places: &[Point], colours: &[Colour]) -> String {
+    let colour = |led: usize| colours.get(led).map(Colour::to_string).unwrap_or_default();
+    match ends(places) {
+        Some((lowest, Some(highest))) => format!("{} to {}", colour(lowest), colour(highest)),
+        Some((lowest, None)) => colour(lowest),
+        None => String::new(),
+    }
 }
 
 /// Describes the loads for an agent. The field names are an interface, so don't change them.
@@ -110,10 +140,10 @@ fn whole(load: f32) -> u8 {
 mod tests {
     use std::{io, iter, time::Duration};
 
-    use alien_light::Load;
+    use alien_light::{Load, Point};
     use serde_json::{Value, json};
 
-    use super::{follow, to_json, to_text};
+    use super::{climb, to_json, to_text};
 
     const BUSY: Load = Load {
         cpu: 12.4,
@@ -131,6 +161,25 @@ mod tests {
             now
         };
         follow(loads.iter().copied(), &mut out, wait).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// Follows the loads without a layout.
+    fn follow(
+        loads: impl Iterator<Item = Load>,
+        out: impl io::Write,
+        wait: impl FnMut() -> Duration,
+    ) -> io::Result<()> {
+        climb(Vec::new(), loads, out, wait)
+    }
+
+    /// What it prints with these parts in a layout, when each wait takes `gap` milliseconds.
+    fn climbed(parts: &[(&str, &[Point])], gap: u64, loads: &[Load]) -> String {
+        let mut out = Vec::new();
+        let gap = Duration::from_millis(gap);
+        let mut times = (1..).map(|call| gap.saturating_mul(call));
+        let wait = || times.next().unwrap();
+        climb(parts.to_vec(), loads.iter().copied(), &mut out, wait).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -188,5 +237,67 @@ mod tests {
         }
         let error = follow(iter::repeat(BUSY), Closed, || Duration::ZERO).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    /// Nothing is running, then everything is at `cpu`.
+    fn rise(cpu: f32) -> Vec<Load> {
+        let mut loads = vec![Load { cpu, ..NO_GPU }; 9];
+        loads[0].cpu = 0.0;
+        loads
+    }
+
+    #[test]
+    fn a_climb_shows_each_part_that_changed_from_its_lowest_led_to_its_highest() {
+        let parts: [(&str, &[Point]); 3] = [
+            // Its first LED is the highest.
+            ("stick", &[[0.0, 0.0, 300.0], [0.0, 0.0, 100.0]]),
+            ("low", &[[0.0; 3], [9.0, 0.0, 0.0]]),
+            // In the last update, only the LED between its ends changes.
+            ("pole", &[[0.0; 3], [0.0, 0.0, 200.0], [0.0, 0.0, 400.0]]),
+        ];
+        let text = climbed(&parts, 200, &rise(50.0));
+        let short = |line: &str| line.split("  smoothed").next().unwrap().to_owned();
+        let text: Vec<_> = text.lines().map(short).collect();
+        // The whole load is at 0, then at 0.1 to 0.5. An LED at height h is at 3 times that, less
+        // 2h. So the lowest are at 0.3, 0.6, 0.9, and then 1, and one at 0.25 is 0.5 behind.
+        let expected = "\
+#2a5cff
+  #2a5cff to #2a5cff  stick
+  #2a5cff             low
+  #2a5cff to #2a5cff  pole
+#4250ff
+  #7138ff             low
+  #7138ff to #2a5cff  pole
+#5944ff
+  #4250ff to #2a5cff  stick
+  #b320d8             low
+  #b320d8 to #2a5cff  pole
+#7138ff
+  #882cff to #2a5cff  stick
+  #ec1f61             low
+  #ec1f61 to #2a5cff  pole
+#882cff
+  #c620b0 to #2a5cff  stick
+  #ff1f3a             low
+  #ff1f3a to #2a5cff  pole
+#a020ff
+  #ff1f3a to #2a5cff  stick
+  #ff1f3a to #2a5cff  pole";
+        assert_eq!(text.join("\n"), expected);
+    }
+
+    #[test]
+    fn only_a_climb_prints_an_update_where_only_leds_changed() {
+        // Waits of 222 ms take the whole load's colour to red one update before the highest LED.
+        let loads = rise(95.0);
+        let parts: [(&str, &[Point]); 2] = [("low", &[[0.0; 3]]), ("high", &[[0.0, 0.0, 9.0]])];
+        let text = climbed(&parts, 222, &loads);
+        let (whole, leds): (Vec<_>, Vec<_>) = text.lines().partition(|line| line.starts_with('#'));
+        assert_eq!(whole[9], whole[10]);
+        assert_eq!(whole.len(), 11);
+        assert_eq!(leds.last(), Some(&"  #ff1f3a             high"));
+        // Without a layout, the program prints what it did before there were any.
+        let without = climbed(&[], 222, &loads);
+        assert_eq!(without.lines().collect::<Vec<_>>(), whole[..10]);
     }
 }

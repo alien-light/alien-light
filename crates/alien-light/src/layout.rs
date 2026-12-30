@@ -110,6 +110,8 @@ pub(crate) struct Part {
     /// What to call it in a message, which is safe to print.
     pub(crate) label: String,
     pub(crate) target: Target,
+    /// Where each of its LEDs is, or nothing if its shape has a mistake.
+    pub(crate) places: Vec<Point>,
 }
 
 pub(crate) struct Mistake {
@@ -185,8 +187,10 @@ pub(crate) fn read(path: &Path) -> Result<Layout> {
                 continue;
             }
         };
-        if let (Some(shape), Some(size)) = (shape, size)
-            && let Some(problem) = outside(shape, size, leds, count)
+        let places = shape.map(|shape| shape.positions(count).collect());
+        let places: Vec<Point> = places.unwrap_or_default();
+        if let Some(size) = size
+            && let Some(problem) = outside(&places, size, leds)
         {
             mistake(problem);
         }
@@ -201,6 +205,7 @@ pub(crate) fn read(path: &Path) -> Result<Layout> {
             number,
             label,
             target,
+            places,
         });
     }
     Ok(layout)
@@ -341,12 +346,12 @@ fn leds([first, last]: [i64; 2], left: &mut u16) -> Result<(Leds, u16), String> 
 }
 
 /// Says which LED is the first that isn't in the layout, if any.
-fn outside(shape: Shape, size: Point, leds: Leds, count: u16) -> Option<String> {
+fn outside(places: &[Point], size: Point, leds: Leds) -> Option<String> {
     let is_outside = |place: &Point| {
         let mut sides = place.iter().zip(size);
         !sides.all(|(at, side)| (-ROUNDING..=side + ROUNDING).contains(at))
     };
-    let mut places = (0..).zip(shape.positions(count));
+    let mut places = (0..).zip(places);
     let (step, place) = places.find(|(_, place)| is_outside(place))?;
     let led = leds.first.saturating_add(step);
     let [x, y, z] = place.map(|at| (at * 100.0).round() / 100.0);
