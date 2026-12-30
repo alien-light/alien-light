@@ -5,7 +5,7 @@ description: Makes a PC's RGB devices follow how hard the PC is working, through
 
 # Alien Light
 
-Alien Light turns the PC's load into one colour, from blue when it's idle, through purple, to red at full load. It sends that colour to the devices you name.
+Alien Light turns the PC's load into one colour, from blue when it's idle, through purple, to red at full load. It sends that colour to the devices you name, or makes the load climb the LEDs in a layout, from the lowest to the highest.
 
 It needs OpenRGB 1.0 or later, running on the same computer with its server started: choose Start Server on OpenRGB's SDK Server tab. The CPU and memory always count. The GPU counts only if it's an NVIDIA one.
 
@@ -17,13 +17,14 @@ It needs OpenRGB 1.0 or later, running on the same computer with its server star
 4. `alien-light run --device 'Example Fan Hub'` makes that device follow the load. Repeat `--device` for more names. It prints how many updates each device got once it's stopped.
 5. `alien-light identify --device 'Example Fan Hub' --zone 'Channel 1' --leds 0-7` lights only those LEDs, so a person can say where they are. It runs until it's stopped. They run from blue at the first to red at the last, and a single LED is blue. The rest of that device goes dark, and no other device changes. Take the zone's name and its number of LEDs from `alien-light devices --json`. `--leds` counts from 0 in the zone and includes both ends, or takes one number, such as `3`. If devices share a name, add a piece of the location that only one of them has, as in `alien-light identify --device 'Example Memory' --location 'address 0x19' --zone 'Example Zone' --leds 3`.
 6. `alien-light check pc-layout.toml` says what's wrong with a layout, which is a file of where the LEDs are, or that it's fine. It changes no device, and compares the layout with the devices if OpenRGB is running.
-7. `alien-light run --layout pc-layout.toml --dry-run` shows the load climbing from the lowest LEDs in the layout to the highest. It sends nothing, and doesn't need OpenRGB. No command sends a climb to the devices yet, so `--layout` needs `--dry-run`, and can't go with `--device`. Below the line that `alien-light run --dry-run` prints for each update, it prints an indented line for each part whose colours changed: the colours of the part's lowest and highest LEDs, as in `#7138ff to #2a5cff`, then its name. A level part shows one colour. An LED that's in no part would show the whole load's colour, which starts the first line. If the layout has a mistake, it prints what `check` would without OpenRGB, and stops.
+7. `alien-light run --layout pc-layout.toml --dry-run` shows the load climbing from the lowest LEDs in the layout to the highest. It sends nothing, and doesn't need OpenRGB. `--layout` can't go with `--device`. Below the line that `alien-light run --dry-run` prints for each update, it prints an indented line for each part whose colours changed: the colours of the part's lowest and highest LEDs, as in `#7138ff to #2a5cff`, then its name. A level part shows one colour. An LED that's in no part would show the whole load's colour, which starts the first line. If the layout has a mistake, it prints what `check` would without OpenRGB, and stops.
+8. `alien-light run --layout pc-layout.toml` sends that climb to the devices in the layout, until it's stopped. It first compares the layout with the devices. If there's a mistake, it prints what `check` would, changes nothing, and exits with 1. It changes every LED on each device that a part names, and no other device, even one with the same name. An LED that's in no part shows the whole load's colour.
 
-If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices --port 6743`, `alien-light run --port 6743 --device 'Example Fan Hub'`, `alien-light identify --port 6743 --device 'Example Fan Hub' --zone 'Channel 1' --leds 0`, or `alien-light check --port 6743 pc-layout.toml`.
+If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices --port 6743`, `alien-light run --port 6743 --device 'Example Fan Hub'`, `alien-light run --port 6743 --layout pc-layout.toml`, `alien-light identify --port 6743 --device 'Example Fan Hub' --zone 'Channel 1' --leds 0`, or `alien-light check --port 6743 pc-layout.toml`.
 
 ## Rules
 
-- **Only `alien-light run` with `--device` and `identify` change devices.** Ask the person before you run either, and name only the devices they chose. Don't run both at once on one device.
+- **Only `alien-light run` without `--dry-run` and `identify` change devices.** Ask the person before you run either, and name only the devices they chose, in `--device` or in the layout. Don't run both at once on one device.
 - **Stop them cleanly.** Each runs until it's stopped, so press Ctrl+C, or on Linux send SIGTERM. On Windows, only Ctrl+C or Ctrl+Break in its console stops it cleanly, and you may not be able to press them for a program in the background. So run them there where the person can press them. Never end one by force, because a clean stop is what leaves the devices blue. It doesn't bring back the effect they had before.
 - **Read stderr after it stops.** It names any device that couldn't be set to blue. The exit code is then still 0 for `alien-light run`, and 1 for `identify`.
 - **Don't post a location publicly without asking.** It describes the person's hardware.
@@ -32,9 +33,10 @@ If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices
 
 ## What `run` does by itself
 
-- A name covers every device that has it. If one of them can't be used at the start, nothing changes, and the error says why.
+- With `--device`, a name covers every device that has it. If one of them can't be used at the start, nothing changes, and the error says why.
 - If OpenRGB goes away after the start, it tries to connect again every 5 seconds.
 - If OpenRGB's list changes, it reads the list again and finds the named devices.
+- With `--layout`, it finds each device again by the names and locations in the layout. It leaves out one that's gone, no longer has the layout's LEDs, or can't be told apart from another, and carries on with the rest. It takes that one back when it fits again. Messages and counts add the location, as in `Example Memory (address 0x19)`, if devices share a name.
 - After the PC sleeps, it sets the colours again.
 
 It says on stderr when it loses OpenRGB, leaves a device out, or can't read a GPU, and carries on. Don't start it again for losing OpenRGB or a device.
