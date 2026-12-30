@@ -12,9 +12,10 @@ mod readings;
 mod run;
 
 use std::{
-    io::Read,
+    io::{BufRead, BufReader, Read},
     process::{Child, Command, Output, Stdio},
-    thread,
+    sync::mpsc,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -43,46 +44,108 @@ fn run(known: Vec<Device>, fault: Fault, extra: &[&str]) -> Output {
 /// that never does what's expected fails with a reason.
 const PATIENT: Duration = Duration::from_secs(15);
 
-/// Waits for something that the program does. If it ends or takes too long first, this makes sure
-/// that it has ended, and fails with what's left of its standard error.
+/// Ends the program, and fails with what it said, and what's left of its standard error.
+#[track_caller]
+fn give_up(child: &mut Child, expected: &str, said: &str) -> ! {
+    child.kill().unwrap();
+    let status = child.wait().unwrap();
+    let mut errors = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        stderr.read_to_string(&mut errors).unwrap();
+    }
+    panic!("it should {expected}: {status}: {said}{errors}");
+}
+
+/// Waits for something that the program does, and fails if it ends or takes too long first.
 #[track_caller]
 fn wait_until(child: &mut Child, is_done: impl Fn() -> bool) {
     let started = Instant::now();
     while !is_done() {
-        let has_ended = child.try_wait().unwrap().is_some();
-        if has_ended || started.elapsed() > PATIENT {
-            child.kill().unwrap();
-            let status = child.wait().unwrap();
-            let mut errors = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                stderr.read_to_string(&mut errors).unwrap();
-            }
-            let why = if has_ended {
-                "still run"
-            } else {
-                "have acted by now"
-            };
-            panic!("it should {why}: {status}: {errors}");
+        if child.try_wait().unwrap().is_some() {
+            give_up(child, "still run", "");
+        }
+        if started.elapsed() > PATIENT {
+            give_up(child, "have acted by now", "");
         }
         thread::sleep(Duration::from_millis(10));
     }
 }
 
+/// Reads whole lines from one of the program's pipes until `is_enough` accepts all of them, and
+/// fails if it ends or takes too long first. This returns the pipe too, because a program can fail
+/// once nothing holds the other end.
+#[track_caller]
+fn wait_until_says<P: Read + Send + 'static>(
+    child: &mut Child,
+    pipe: P,
+    is_enough: impl Fn(&str) -> bool + Send + 'static,
+) -> (String, P) {
+    // A read has no time limit, so another thread does it.
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut pipe = BufReader::new(pipe);
+        let mut said = String::new();
+        while !is_enough(&said) && pipe.read_line(&mut said).unwrap() > 0 {}
+        let heard = (is_enough(&said), said, pipe.into_inner());
+        let _ = sender.send(heard);
+    });
+    let heard = receiver.recv_timeout(PATIENT);
+    let (is_enough, said, pipe) = heard.unwrap_or_else(|_| {
+        // This ends the read too.
+        child.kill().unwrap();
+        receiver.recv().unwrap()
+    });
+    if !is_enough {
+        give_up(child, "have said more by now", &said);
+    }
+    (said, pipe)
+}
+
+/// Runs a command that prints until it's stopped, and returns its first lines and its standard
+/// error.
+#[track_caller]
+fn first_lines(command: &mut Command, count: usize) -> (Vec<String>, String) {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let is_enough = move |said: &str| said.lines().count() >= count;
+    let (said, _stdout) = wait_until_says(&mut child, stdout, is_enough);
+    child.kill().unwrap();
+    let errors = child.wait_with_output().unwrap().stderr;
+    let lines = said.lines().map(str::to_owned).collect();
+    (lines, String::from_utf8(errors).unwrap())
+}
+
 /// Runs a command that should end by itself, and fails if it's still going much later.
 #[track_caller]
 fn ended(command: &mut Command) -> Output {
+    // The program can't end while a pipe is full, so other threads read both as it runs.
+    fn read(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).unwrap();
+            bytes
+        })
+    }
     let started = Instant::now();
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
-    while child.try_wait().unwrap().is_none() {
-        if started.elapsed() > PATIENT {
-            child.kill().unwrap();
-            let output = child.wait_with_output().unwrap();
-            panic!("it should have ended by itself: {output:?}");
-        }
+    let stdout = read(child.stdout.take().unwrap());
+    let stderr = read(child.stderr.take().unwrap());
+    let mut has_ended = false;
+    while !has_ended && started.elapsed() < PATIENT {
         thread::sleep(Duration::from_millis(10));
+        has_ended = child.try_wait().unwrap().is_some();
     }
-    child.wait_with_output().unwrap()
+    child.kill().unwrap();
+    let output = Output {
+        status: child.wait().unwrap(),
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    };
+    let [said, errors] = [&output.stdout, &output.stderr].map(|each| String::from_utf8_lossy(each));
+    assert!(has_ended, "it should have ended by itself: {said}{errors}");
+    output
 }
 
 /// Checks that the command worked and gave no error, and returns what it printed.

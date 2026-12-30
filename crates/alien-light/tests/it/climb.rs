@@ -1,12 +1,10 @@
 //! What `alien-light run --layout` prints, what it does to the devices, and that a dry run never
 //! connects to OpenRGB.
 
-use std::{
-    ffi::OsStr,
-    io::{BufRead, BufReader},
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{ffi::OsStr, path::Path, process::Command};
+
+#[cfg(unix)]
+use std::process::Stdio;
 
 #[cfg(unix)]
 use alien_light_openrgb_fake::Change;
@@ -20,7 +18,7 @@ use crate::{
     check::{
         check_file, error, in_file, layout, part, point, with_no_devices, with_openrgb_closed,
     },
-    ended,
+    ended, first_lines,
     identify::list,
 };
 
@@ -43,15 +41,8 @@ fn a_dry_run_with_a_layout_starts_with_every_part_and_never_connects() {
         // The escape is TOML's, so the name has the character itself.
         point("x", "Hub", "One", "[0, 0]").replace("'x'", r#""a\u001b[2J""#),
     ]);
-    let lines: Vec<String> = in_file("climb", file, |file| {
-        let mut command = run(&server, file, &["--dry-run"]);
-        command.stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = command.spawn().unwrap();
-        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let lines = lines.take(4).collect::<Result<_, _>>();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        lines.unwrap()
+    let (lines, _) = in_file("climb", file, |file| {
+        first_lines(&mut run(&server, file, &["--dry-run"]), 4)
     });
     assert!(lines[0].contains("  smoothed load "), "{lines:?}");
     // This computer's load decides the colours.
@@ -86,15 +77,8 @@ fn a_dry_run_sweeps_in_the_direction_given() {
     // These are level, so only a sweep along y tells the ends apart.
     let line = "leds = [0, 7]\nline = { from = [1, 1, 1], to = [1, 40, 1] }";
     let file = layout(&[part("strip", "Hub", "Strip", line)]);
-    let lines: Vec<String> = in_file("climb-sweep", file, |file| {
-        let mut command = run(&server, file, &["--dry-run", "--sweep", "-y"]);
-        command.stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = command.spawn().unwrap();
-        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let lines = lines.take(2).collect::<Result<_, _>>();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        lines.unwrap()
+    let (lines, _) = in_file("climb-sweep", file, |file| {
+        first_lines(&mut run(&server, file, &["--dry-run", "--sweep", "-y"]), 2)
     });
     assert_eq!(lines[1].matches('#').count(), 2, "{lines:?}");
     assert_eq!(server.connections(), 0);

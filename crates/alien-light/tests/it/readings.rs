@@ -1,16 +1,13 @@
 //! What `alien-light run --simulate-load` sends and says, whatever this computer's load is.
 
-use std::{
-    io::{BufRead, BufReader},
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
 use alien_light_openrgb_fake::{FakeServer, Fault, sample_devices};
 
 use crate::{
     alien_light,
     check::{in_file, layout, part},
-    wait_until,
+    first_lines, wait_until,
 };
 
 const NOTE: &str = "Alien Light is following a simulated load, not this PC's. To follow this PC's, \
@@ -74,14 +71,10 @@ fn nothing_is_said_about_a_simulated_load_without_one() {
 fn a_dry_run_follows_a_simulated_load_and_says_so() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let mut command = run(&server, &["--dry-run", "--simulate-load", "50"]);
-    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let line = lines.next().unwrap().unwrap();
-    child.kill().unwrap();
-    let errors = child.wait_with_output().unwrap().stderr;
+    let (lines, errors) = first_lines(&mut command, 1);
     let expected = "#a020ff  smoothed load 50% of the way to full (simulated: 50%)";
-    assert_eq!(line, expected);
-    assert_eq!(String::from_utf8(errors).unwrap(), NOTE);
+    assert_eq!(lines, [expected]);
+    assert_eq!(errors, NOTE);
     assert_eq!(server.connections(), 0);
 }
 

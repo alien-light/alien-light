@@ -472,19 +472,21 @@ mod tests {
         assert_eq!(sent(&changes[2..]), [(1, Some(IDLE))]);
     }
 
-    /// Leaves a device blue with a server that answers only the first of the two blues, and returns
-    /// how long that takes. It's `None` if the second got its answer before the server went silent,
-    /// which can happen on a busy PC.
+    /// Leaves a device blue with a slow server that answers only the first of the two blues, and
+    /// returns how long that takes. It's `None` if the second blue arrived before the server went
+    /// silent, which can happen on a busy PC.
     fn time_with_no_last_answer() -> Option<Duration> {
         let server = FakeServer::start(list(&[(1, "Hub", FIRST)]), Fault::None);
         let mut client = Client::connect(server.port(), PATIENCE).unwrap();
         let hub = client.devices().unwrap().remove(0);
         client.choose_led_mode(&hub).unwrap();
+        // This is longer than `QUICK`, so the first blue fails if it gets the short limit too.
+        server.set_fault(Fault::Slow(Duration::from_millis(1_500)));
         thread::scope(|scope| {
             let leaving = scope.spawn(|| {
                 let started = Instant::now();
-                send_blue(&mut client, &hub).unwrap();
-                started.elapsed()
+                let left = send_blue(&mut client, &hub);
+                (left.map_err(|error| error.kind()), started.elapsed())
             });
             while server.changes().len() < 2 && !leaving.is_finished() {
                 thread::sleep(Duration::from_millis(1));
@@ -492,7 +494,8 @@ mod tests {
             // The client waits 200 ms between the two, so the second has most likely not arrived.
             server.set_fault(Fault::Silent(1050));
             let is_in_time = server.changes().len() == 2;
-            let took = leaving.join().unwrap();
+            let (left, took) = leaving.join().unwrap();
+            assert_eq!(left, Ok(()));
             assert_eq!(sent(&server.changes()[1..]), [(1, Some(IDLE)); 2]);
             is_in_time.then_some(took)
         })
@@ -502,7 +505,9 @@ mod tests {
     fn the_last_blue_gets_only_the_short_time_limit() {
         let took = (0..10).find_map(|_| time_with_no_last_answer());
         let took = took.expect("the server should go silent before the last blue in 1 of 10 tries");
-        assert!((QUICK..QUICK * 3).contains(&took), "{took:?}");
+        // The slow answer takes 1.5 seconds, and then the last blue gets all of `QUICK`.
+        let expected = QUICK * 5 / 2..QUICK * 5;
+        assert!(expected.contains(&took), "{took:?}");
     }
 
     #[test]
