@@ -43,7 +43,7 @@ Alien Light runs on Linux and Windows. Don't call a shell from Rust code, don't 
 
 ## Tests
 
-Follow [the Rust testing opinion](https://github.com/awesome-humans/rust/blob/main/opinions/testing.md). This repository adds:
+Follow [the Rust testing opinion](https://awesome-humans.net/rust/opinions/testing/). This repository adds:
 
 - **Test what reaches a device against the fake server,** from `alien-light-openrgb-fake`. Give the client `server.port()`, or the program `--port`. Check what arrived with `server.changes()`, not only what the program printed.
 - **Use the made-up clock in `run.rs` for anything there that takes time.** Its `play` helper runs a load in made-up seconds, with events such as a restart of OpenRGB. The client still keeps changes to one device 200 ms apart in real time, so each one makes a test slower.
@@ -63,7 +63,19 @@ A test that has never failed proves nothing. Both rules come from [the .NET test
 Broken code could reach real lights, so break it safely:
 
 - **Break a copy, never your worktree.** Copy only what Git tracks to a temporary folder, so nothing broken is committed or left in `target/`.
-- **Build and run it only where the real OpenRGB can't be reached.** On Linux, give it a network of its own, with `unshare -rn sh -c 'ip link set lo up && just test'`. If you can't, don't run it.
+- **Go into the copy before you build or test.** From your worktree, the same command tests the good code, so every wrong version looks as if it got past the tests.
+- **Keep the copy's build output apart from your worktree's,** by setting `CARGO_TARGET_DIR` to a folder in the copy. If it's already set to a shared folder, a broken `alien-light` would replace the good one there.
+- **Build and run it only where the real OpenRGB can't be reached.** On Linux, give it a network of its own. If you can't, don't run it.
+
+On Linux, start in your worktree:
+
+```sh
+copy="$(mktemp -d)"
+git ls-files -z | xargs -0 cp --parents --no-dereference --target-directory="$copy"
+cd "$copy"
+# Break the code here, and then:
+CARGO_TARGET_DIR="$copy/target" unshare -rn sh -c 'ip link set lo up && just test'
+```
 
 ## Hardware
 
