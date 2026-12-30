@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alien_light::{Climb, Colour, Fade, Load, Point, UPDATE_GAP, colour_at, ends, load_colour};
+use alien_light::{
+    Climb, Colour, Direction, Ends, Fade, Load, Point, UPDATE_GAP, colour_at, load_colour,
+};
 use anyhow::Result;
 use serde_json::json;
 
@@ -31,15 +33,20 @@ pub(crate) fn once(as_json: bool) -> Result<String> {
 }
 
 /// Prints each update that would be sent, until the output closes or someone stops the program.
-/// It has no way to send one. The load climbs `parts`, if there are any.
-pub(crate) fn dry_run(parts: &[Part], out: impl Write) -> Result<io::Result<()>> {
+/// It has no way to send one. The load climbs `parts`, if there are any, or sweeps through them if
+/// there's a direction to `sweep` in.
+pub(crate) fn dry_run(
+    parts: &[Part],
+    sweep: Option<Direction>,
+    out: impl Write,
+) -> Result<io::Result<()>> {
     let mut meter = Meter::start()?;
     let start = Instant::now();
     let parts = parts.iter().map(|part| (&*part.label, &*part.places));
     let loads = std::iter::repeat_with(|| meter.read());
     // Sleeping between calls, not until a set time, keeps each gap at least as long as the
     // fade needs. Otherwise a late call would make the next one too early, and skip it.
-    Ok(climb(parts.collect(), loads, out, || {
+    Ok(climb(parts.collect(), sweep, loads, out, || {
         thread::sleep(UPDATE_GAP);
         start.elapsed()
     }))
@@ -50,18 +57,16 @@ pub(crate) fn dry_run(parts: &[Part], out: impl Write) -> Result<io::Result<()>>
 /// [`UPDATE_GAP`], then returns the time.
 fn climb(
     parts: Vec<(&str, &[Point])>,
+    sweep: Option<Direction>,
     loads: impl Iterator<Item = Load>,
     mut out: impl Write,
     mut wait: impl FnMut() -> Duration,
 ) -> io::Result<()> {
-    let places: Vec<Point> = parts
-        .iter()
-        .flat_map(|(_, places)| *places)
-        .copied()
-        .collect();
-    let climb = Climb::new(&places);
-    // Each part, with the colours that its LEDs showed last.
-    let mut parts: Vec<_> = parts.into_iter().map(|part| (part, Vec::new())).collect();
+    let places: Vec<_> = parts.iter().map(|(_, places)| *places).collect();
+    let climb = Climb::of_parts(&places, sweep);
+    // Each part and its ends, with the colours that its LEDs showed last.
+    let parts = parts.into_iter().zip(climb.ends());
+    let mut parts: Vec<_> = parts.map(|part| (part, Vec::new())).collect();
     let mut fade = Fade::default();
     let mut now = Duration::ZERO;
     for load in loads {
@@ -77,10 +82,10 @@ fn climb(
                      GPU {gpu}, memory {memory})"
                 )?;
                 let mut colours = climb.colours(position);
-                for ((label, places), shown) in &mut parts {
+                for (((label, places), ends), shown) in &mut parts {
                     let next: Vec<Colour> = colours.by_ref().take(places.len()).collect();
                     if next != *shown {
-                        writeln!(out, "  {:18}  {label}", from_lowest(places, &next))?;
+                        writeln!(out, "  {:18}  {label}", from_first(**ends, &next))?;
                         *shown = next;
                     }
                 }
@@ -92,12 +97,12 @@ fn climb(
     Ok(())
 }
 
-/// Describes a part's colours by its lowest and highest LEDs, or by one if it's level.
-fn from_lowest(places: &[Point], colours: &[Colour]) -> String {
+/// Describes a part's colours by its first and last LEDs along the path, or by one if it's level.
+fn from_first(ends: Ends, colours: &[Colour]) -> String {
     let colour = |led: usize| colours.get(led).map(Colour::to_string).unwrap_or_default();
-    match ends(places) {
-        Some((lowest, Some(highest))) => format!("{} to {}", colour(lowest), colour(highest)),
-        Some((lowest, None)) => colour(lowest),
+    match ends {
+        Some((first, Some(last))) => format!("{} to {}", colour(first), colour(last)),
+        Some((first, None)) => colour(first),
         None => String::new(),
     }
 }
@@ -170,7 +175,7 @@ mod tests {
         out: impl io::Write,
         wait: impl FnMut() -> Duration,
     ) -> io::Result<()> {
-        climb(Vec::new(), loads, out, wait)
+        climb(Vec::new(), None, loads, out, wait)
     }
 
     /// What it prints with these parts in a layout, when each wait takes `gap` milliseconds.
@@ -179,7 +184,7 @@ mod tests {
         let gap = Duration::from_millis(gap);
         let mut times = (1..).map(|call| gap.saturating_mul(call));
         let wait = || times.next().unwrap();
-        climb(parts.to_vec(), loads.iter().copied(), &mut out, wait).unwrap();
+        climb(parts.to_vec(), None, loads.iter().copied(), &mut out, wait).unwrap();
         String::from_utf8(out).unwrap()
     }
 

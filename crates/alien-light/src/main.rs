@@ -83,7 +83,7 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
             let layout = arguments.get_one::<PathBuf>("layout");
             if arguments.get_flag("dry-run") {
                 let parts = layout.map(|file| check::alone(file)).transpose()?;
-                return printed(load::dry_run(&parts.unwrap_or_default(), out)?);
+                return printed(load::dry_run(&parts.unwrap_or_default(), None, out)?);
             }
             let port = arguments
                 .get_one("port")
