@@ -156,21 +156,31 @@ pub(crate) fn find<'a>(found: &'a [Device], name: &str) -> Vec<&'a Device> {
     found.iter().filter(|each| each.name == name).collect()
 }
 
-/// Lists the names of the devices found, for the end of an error.
-fn list_names(found: &[Device]) -> String {
-    let names = found.iter().map(|device| clean(&device.name));
+/// Names a device, with its location or a piece of it if that's given.
+pub(crate) fn name_at(name: &str, location: Option<&str>) -> String {
+    let name = clean(name);
+    location.map_or(name.clone(), |at| format!("{name} ({})", clean(at)))
+}
+
+/// Lists the names of the devices found, for the end of an error, and their locations if
+/// `by_location`.
+pub(crate) fn list_names(found: &[Device], by_location: bool) -> String {
+    let names = found.iter().map(|device| {
+        let location = by_location.then_some(&*device.location);
+        name_at(&device.name, location)
+    });
     format!(
         "OpenRGB has found:\n  {}",
         names.collect::<Vec<_>>().join("\n  ")
     )
 }
 
-/// What to say when no device has this name, where `so` says what that stopped, if anything.
-pub(crate) fn no_such_device(found: &[Device], name: &str, so: &str) -> String {
+/// What to say when no device has this name, where `so` says what that stopped, if anything. A
+/// list of the names comes after it.
+pub(crate) fn no_such_device(name: &str, so: &str) -> String {
     format!(
-        "No device is named {}{so}. Use a name exactly as it's listed. {}",
-        clean(name),
-        list_names(found)
+        "No device is named {}{so}. Use a name exactly as it's listed.",
+        clean(name)
     )
 }
 
@@ -182,7 +192,7 @@ fn choose(found: &[Device], names: &[&String]) -> Result<Vec<Device>> {
     if names.is_empty() {
         bail!(
             "No device is named, so nothing has changed. Name each one to change with --device. {}",
-            list_names(found)
+            list_names(found, false)
         );
     }
     let mut chosen: Vec<Device> = Vec::new();
@@ -192,7 +202,8 @@ fn choose(found: &[Device], names: &[&String]) -> Result<Vec<Device>> {
         }
         let matching = find(found, name);
         if matching.is_empty() {
-            bail!(no_such_device(found, name, ", so nothing has changed"));
+            let missing = no_such_device(name, ", so nothing has changed");
+            bail!("{missing} {}", list_names(found, false));
         }
         let name = clean(name);
         let (which, it) = match matching.len() {
@@ -803,7 +814,7 @@ impl Follower {
     }
 
     fn label_with(&self, location: &str) -> String {
-        format!("{} ({})", clean(&self.name), clean(location))
+        name_at(&self.name, Some(location))
     }
 
     /// Works out what each of the device's LEDs shows, or returns `None` if a part doesn't fit it.

@@ -232,7 +232,7 @@ fn each_mistake_in_a_part_names_it_without_openrgb() {
 /// `/` is a line break.
 const TARGETS: &str = "hub||Ring|0, 0|No device is named hub. Use a name|\u{fffd}[2J/  Static
     RAM||Stick|0, 0|2 devices are named RAM. Choose one with `location` and a|:/  address 0x19/  address 0x1a
-    RAM|0x2|Stick|0, 0|No device named RAM has 0x2 in its location. Use|:/  address 0x19/  address 0x1a
+    RAM|0x2|Stick|0, 0|No device named RAM has 0x2 in its location. Use|\u{fffd}[2J (USB 5)/  Static (USB 6)
     RAM|0x1|Stick|0, 0|2 devices named RAM have 0x1 in their location. Use|:/  address 0x19/  address 0x1a
     Hub||ring|0, 0|Hub has no zone named ring. Use a name|zones are:/  Ring/  One/  Spare
     Hub||Spare|0, 0|Spare has no LEDs. Set how|zones are:/  Ring/  One/  Spare
@@ -337,6 +337,42 @@ fn every_mistake_is_listed_in_the_order_of_the_file() {
     assert_eq!(text.matches("missing field").count(), 20);
     let end = "Correct these to see the rest. More mistakes: 3.\n";
     assert!(text.ends_with(end), "{text}");
+}
+
+#[test]
+fn a_missing_device_is_one_mistake_that_names_its_parts() {
+    let server = FakeServer::start(
+        list("Hub @ USB 1: Ring 8 = 8\n RAM @ a: Stick 4 = 4"),
+        Fault::None,
+    );
+    let stick = |name, location| {
+        let rest = format!("location = '{location}'\nleds = [0, 0]\npoint = [1, 1, 1]");
+        part(name, "RAM", "Stick", &rest)
+    };
+    let lamp = |led: usize| {
+        point(
+            &format!("lamp {led}"),
+            "Lamp",
+            "Z",
+            &format!("[{led}, {led}]"),
+        )
+    };
+    let mut parts: Vec<_> = (0..25).map(lamp).collect();
+    parts.push(point("ring", "Hub", "ring", "[0, 0]"));
+    parts.extend([stick("low", "b"), stick("high", "c")]);
+    let text = error(check(server.port(), "missing", layout(&parts)));
+    let lamps: String = (0..25)
+        .map(|led| format!("\n  Part {}, lamp {led}", led + 1))
+        .collect();
+    let expected = format!(
+        "The file has 4 mistakes:\n\nNo device is named Lamp. Use a name exactly as it's listed. \
+         These parts need it:{lamps}\n\nPart 26, ring: Hub has no zone named ring. Use a name \
+         exactly as it's listed. Its zones are:\n  Ring\n\nPart 27, low: No device named RAM has b \
+         in its location. Use a piece of a location that's listed.\n\nPart 28, high: No device \
+         named RAM has c in its location. Use a piece of a location that's listed.\n\nOpenRGB has \
+         found:\n  Hub (USB 1)\n  RAM (a)\n"
+    );
+    assert_eq!(text, expected);
 }
 
 #[test]

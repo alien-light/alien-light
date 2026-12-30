@@ -8,6 +8,8 @@ use anyhow::{Result, bail};
 use crate::{
     devices::{NONE_FOUND, PATIENCE, advice},
     layout::{self, Layout, Mistake, Part},
+    run::{find, list_names, no_such_device},
+    target::Target,
     untrusted::clean,
 };
 
@@ -43,11 +45,21 @@ fn without_mistakes(
         mut mistakes,
     } = layout;
     let mut checked: Vec<(&Part, Option<&Device>)> = Vec::new();
+    // Each reason that a device is missing, with the parts it's for.
+    let mut missing: Vec<(String, Vec<&Part>)> = Vec::new();
     for part in &parts {
         let device = part.target.find(found.unwrap_or_default());
+        let reason = found.and_then(|found| why_missing(&part.target, found));
+        let is_missing = reason.is_some();
+        if let Some(reason) = reason {
+            match missing.iter_mut().find(|(known, _)| *known == reason) {
+                Some((_, needed_by)) => needed_by.push(part),
+                None => missing.push((reason, vec![part])),
+            }
+        }
         let problem = match &device {
             // Without a list, every device would look wrong.
-            _ if found.is_none() => None,
+            _ if found.is_none() || is_missing => None,
             Ok(device) => part
                 .target
                 .first_led(device)
@@ -65,10 +77,30 @@ fn without_mistakes(
         }));
         checked.push((part, device));
     }
+    mistakes.extend(missing.iter().filter_map(|(reason, needed_by)| {
+        let text = match needed_by[..] {
+            [part] => format!("{}: {reason}", part.label),
+            _ => {
+                let labels: Vec<_> = needed_by.iter().map(|part| &*part.label).collect();
+                format!("{reason} These parts need it:\n  {}", labels.join("\n  "))
+            }
+        };
+        let number = needed_by.first()?.number;
+        Some(Mistake { number, text })
+    }));
     // The sort is stable, so each part's mistakes stay in order.
     mistakes.sort_by_key(|mistake| mistake.number);
     if !mistakes.is_empty() {
-        bail!(list(&mistakes, unchecked)?);
+        let mut text = list(&mistakes, unchecked)?;
+        if let Some(found) = found
+            && !missing.is_empty()
+        {
+            // A name is enough, unless a device with the right name has another location.
+            let mut parts = missing.iter().flat_map(|(_, needed_by)| needed_by);
+            let by_location = parts.any(|part| !find(found, &part.target.device).is_empty());
+            write!(text, "\n\n{}", list_names(found, by_location))?;
+        }
+        bail!(text);
     }
     Ok(parts)
 }
@@ -95,6 +127,23 @@ pub(crate) fn run(path: &Path, port: u16) -> Result<Report> {
             ),
         },
         compared: unchecked.is_none(),
+    })
+}
+
+/// Says why no device could be the one that's meant, or returns `None` if one could. A list of the
+/// devices comes at the end of the error.
+fn why_missing(target: &Target, found: &[Device]) -> Option<String> {
+    if !target.fitting(found).is_empty() {
+        return None;
+    }
+    let piece = target.location.as_deref().map(clean);
+    Some(match piece {
+        Some(piece) if !find(found, &target.device).is_empty() => format!(
+            "No device named {} has {piece} in its location. Use a piece of a location that's \
+             listed.",
+            clean(&target.device)
+        ),
+        _ => no_such_device(&target.device, target.asker.so),
     })
 }
 
