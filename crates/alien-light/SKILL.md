@@ -16,9 +16,9 @@ It needs OpenRGB 1.0 or later, running on the same computer with its server star
 3. `alien-light run --dry-run` prints a line for each colour it would send, and sends nothing. It runs until it's stopped, and is quiet while the colour stays the same. It doesn't need OpenRGB.
 4. `alien-light run --device 'Example Fan Hub'` makes that device follow the load. Repeat `--device` for more names. It prints how many updates each device got once it's stopped.
 5. `alien-light identify --device 'Example Fan Hub' --zone 'Channel 1' --leds 0-7` lights only those LEDs, so a person can say where they are. It runs until it's stopped. They run from blue at the first to red at the last, and a single LED is blue. The rest of that device goes dark, and no other device changes. Take the zone's name and its number of LEDs from `alien-light devices --json`. `--leds` counts from 0 in the zone and includes both ends, or takes one number, such as `3`. If devices share a name, add a piece of the location that only one of them has, as in `alien-light identify --device 'Example Memory' --location 'address 0x19' --zone 'Example Zone' --leds 3`.
-6. `alien-light check my-layout.toml` says what's wrong with a layout, which is a file of where the LEDs are, or that it's fine. It changes no device, and compares the layout with the devices if OpenRGB is running. No other command uses a layout yet.
+6. `alien-light check pc-layout.toml` says what's wrong with a layout, which is a file of where the LEDs are, or that it's fine. It changes no device, and compares the layout with the devices if OpenRGB is running. No other command uses a layout yet.
 
-If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices --port 6743`, `alien-light run --port 6743 --device 'Example Fan Hub'`, `alien-light identify --port 6743 --device 'Example Fan Hub' --zone 'Channel 1' --leds 0`, or `alien-light check --port 6743 my-layout.toml`.
+If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices --port 6743`, `alien-light run --port 6743 --device 'Example Fan Hub'`, `alien-light identify --port 6743 --device 'Example Fan Hub' --zone 'Channel 1' --leds 0`, or `alien-light check --port 6743 pc-layout.toml`.
 
 ## Rules
 

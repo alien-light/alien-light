@@ -28,7 +28,7 @@ alien-light load
 alien-light run --dry-run
 alien-light run --device 'Example Fan Hub'
 alien-light identify --device 'Example Fan Hub' --zone 'Channel 1' --leds 0-7
-alien-light check my-layout.toml
+alien-light check pc-layout.toml
 ```
 
 1. `alien-light devices` lists the devices OpenRGB has found.
