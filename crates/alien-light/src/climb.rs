@@ -102,50 +102,34 @@ impl Climb {
     }
 }
 
-/// Which stage of a sweep a part is in.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Lowest,
-    Between,
-    Highest,
-}
-
 /// Works out how far along a sweep's path each LED is, in millimetres: along the lowest level, up,
-/// then back along the highest.
+/// then back along the highest. A level with no parts has no length.
 fn swept(parts: &[&[Point]], direction: Direction) -> Vec<Vec<f64>> {
-    let (low, high) = spread(parts.iter().copied().flatten().map(|[_, _, z]| *z));
-    let stage = |part: &[Point]| {
+    let along = |place: &Point| direction.along(*place);
+    let parts = parts.iter().copied();
+    let (low, high) = spread(parts.clone().flatten().map(|[_, _, z]| *z));
+    let is_near = |part: &[Point], end: f64| {
+        let mut heights = part.iter().map(|[_, _, z]| z);
         // Rounding mustn't decide whether an LED that's exactly at the limit counts.
-        let is_near = |end: f64| {
-            let mut heights = part.iter().map(|[_, _, z]| z);
-            heights.all(|z| (z - end).abs() <= LEVEL + ROUNDING)
-        };
-        if is_near(low) {
-            Stage::Lowest
-        } else if is_near(high) {
-            Stage::Highest
-        } else {
-            Stage::Between
-        }
+        heights.all(|z| (z - end).abs() <= LEVEL + ROUNDING)
     };
-    let level = |wanted| {
-        let parts = parts.iter().copied().filter(|part| stage(part) == wanted);
-        spread(parts.flatten().map(|place| direction.along(*place)))
-    };
-    let (start, turn) = level(Stage::Lowest);
-    let (_, back) = level(Stage::Highest);
+    let is_lowest = |part: &&[Point]| is_near(part, low);
+    let is_highest = |part: &&[Point]| !is_lowest(part) && is_near(part, high);
+    let (start, turn) = spread(parts.clone().filter(is_lowest).flatten().map(along));
+    let (_, back) = spread(parts.clone().filter(is_highest).flatten().map(along));
     let up = turn - start;
     let top = up + (high - low);
-    let paths = parts.iter().map(|part| {
-        let stage = stage(part);
-        let path = part.iter().map(|place| match stage {
-            Stage::Lowest => direction.along(*place) - start,
-            Stage::Between => up + (place[2] - low),
-            Stage::Highest => top + (back - direction.along(*place)),
-        });
-        path.collect()
-    });
-    paths.collect()
+    let path = |part: &[Point]| -> Vec<f64> {
+        let places = part.iter();
+        if is_lowest(&part) {
+            places.map(|place| along(place) - start).collect()
+        } else if is_highest(&part) {
+            places.map(|place| top + (back - along(place))).collect()
+        } else {
+            places.map(|[_, _, z]| up + (z - low)).collect()
+        }
+    };
+    parts.map(path).collect()
 }
 
 /// Finds a part's ends on the path. LEDs within [`ROUNDING`] of each other are level.
@@ -253,10 +237,8 @@ mod tests {
     /// given by how far each LED is along the way the sweep runs, and its height.
     #[track_caller]
     fn check(parts: &[&[(f64, f64)]], length: f64, expected: &[f64]) {
-        let expected: Vec<_> = expected
-            .iter()
-            .map(|at| Some((at / length) as f32))
-            .collect();
+        let expected = expected.iter().map(|at| Some((at / length) as f32));
+        let expected: Vec<_> = expected.collect();
         for direction in DIRECTIONS {
             let place = |(along, z): &(f64, f64)| on(direction, *along, *z);
             let parts = parts.iter().map(|part| part.iter().map(place).collect());
@@ -269,24 +251,12 @@ mod tests {
 
     #[test]
     fn a_sweep_matches_places_worked_out_by_hand_both_ways_along_an_axis() {
-        // Along 100 mm at the bottom, up 200, then back along 50. That's 350.
-        let low = [[0.0, 0.0, 0.0], [25.0, 9.0, 0.0], [100.0, 4.0, 0.0]];
-        let upright = [[60.0, 0.0, 0.0], [60.0, 0.0, 80.0]];
-        let high = [[20.0, 0.0, 200.0], [70.0, 5.0, 200.0]];
-        for (direction, expected) in [
-            (
-                Direction::X,
-                [0.0, 25.0, 100.0, 100.0, 180.0, 350.0, 300.0_f64],
-            ),
-            (
-                Direction::MinusX,
-                [100.0, 75.0, 0.0, 100.0, 180.0, 300.0, 350.0],
-            ),
-        ] {
-            let climb = Climb::of_parts(&[&low, &upright, &high], Some(direction));
-            let expected = expected.map(|at| Some((at / 350.0) as f32));
-            assert_eq!(climb.shares, expected, "{direction:?}");
-        }
+        let low: &[(f64, f64)] = &[(0.0, 0.0), (25.0, 0.0), (100.0, 0.0)];
+        let upright: &[(f64, f64)] = &[(60.0, 0.0), (60.0, 80.0)];
+        let high: &[(f64, f64)] = &[(20.0, 200.0), (70.0, 200.0)];
+        // Along 100 mm, up 200, then back along 50. That's 350.
+        let expected = [0.0, 25.0, 100.0, 100.0, 180.0, 350.0, 300.0];
+        check(&[low, upright, high], 350.0, &expected);
     }
 
     #[test]
@@ -311,29 +281,16 @@ mod tests {
     #[test]
     fn a_sweep_leaves_out_a_stage_that_has_no_length() {
         // Both parts fit both levels, so they're in the lowest, and height doesn't count.
-        check(
-            &[&[(0.0, 0.0), (40.0, 0.0)], &[(100.0, 8.0)]],
-            100.0,
-            &[0.0, 40.0, 100.0],
-        );
+        let level: &[(f64, f64)] = &[(0.0, 0.0), (40.0, 0.0)];
+        check(&[level, &[(100.0, 8.0)]], 100.0, &[0.0, 40.0, 100.0]);
         // No part is in the lowest level, and then none is in the highest.
         let upright: &[(f64, f64)] = &[(9.0, 0.0), (9.0, 100.0)];
-        check(
-            &[upright, &[(30.0, 100.0), (80.0, 100.0)]],
-            150.0,
-            &[0.0, 100.0, 150.0, 100.0],
-        );
-        check(
-            &[upright, &[(30.0, 0.0), (80.0, 0.0)]],
-            150.0,
-            &[50.0, 150.0, 0.0, 50.0],
-        );
+        let high: &[(f64, f64)] = &[(30.0, 100.0), (80.0, 100.0)];
+        check(&[upright, high], 150.0, &[0.0, 100.0, 150.0, 100.0]);
+        check(&[upright, level], 140.0, &[40.0, 140.0, 0.0, 40.0]);
         // Neither level has any spread.
-        check(
-            &[&[(5.0, 0.0)], &[(9.0, 50.0)], &[(70.0, 100.0)]],
-            100.0,
-            &[0.0, 50.0, 100.0],
-        );
+        let single: [&[(f64, f64)]; 3] = [&[(5.0, 0.0)], &[(9.0, 50.0)], &[(70.0, 100.0)]];
+        check(&single, 100.0, &[0.0, 50.0, 100.0]);
     }
 
     #[test]
@@ -365,8 +322,7 @@ mod tests {
             let upright = (0..=90).map(|step| place(500.0, 0.1 + f64::from(step) / 0.7));
             let upright: Vec<_> = upright.collect();
             let top = upright[90][2];
-            let high = (0..=90).rev().map(|step| place(step.into(), top));
-            let high: Vec<_> = high.collect();
+            let high: Vec<_> = (0..=90).rev().map(|step| place(step.into(), top)).collect();
             let climb = Climb::of_parts(&[&low, &upright, &high], Some(direction));
             for step in 0..=1_000 {
                 let found: Vec<_> = climb.colours(step as f32 / 1_000.0).collect();
