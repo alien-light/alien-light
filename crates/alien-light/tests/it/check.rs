@@ -399,3 +399,41 @@ fn a_file_that_makes_no_sense_says_where_and_prints_nothing_unsafe() {
         assert!(text.contains(named), "{text}");
     });
 }
+
+#[test]
+fn a_list_with_too_many_or_too_few_numbers_is_a_mistake() {
+    let fine = point("a", "Hub", "Ring", "[0, 7]");
+    let ring = "radius = 1, facing = 'x', start = 0, clockwise = true }";
+    with_openrgb_closed(|port| {
+        for size in ["[100, 50, 200, 1]", "[100,5, 50, 200]", "[100, 50]", "[]"] {
+            let text = error(check(port, "count", format!("size = {size}\n{fine}")));
+            let start = "The file has a mistake:\n\nThe case's `size` needs three finite numbers";
+            assert!(text.starts_with(start), "{size}: {text}");
+        }
+        for (fields, place) in [
+            ("leds = [0, 1, 2]\npoint = [1, 1, 1]".to_owned(), "leds"),
+            ("leds = [0, 1]\npoint = [1, 1, 1, 1]".to_owned(), "point"),
+            (
+                "leds = [0, 1]\nline = { from = [1, 1, 1, 1], to = [1, 1, 1] }".to_owned(),
+                "line.from",
+            ),
+            (
+                "leds = [0, 1]\nline = { from = [1, 1, 1], to = [1, 1, 1, 1] }".to_owned(),
+                "line.to",
+            ),
+            (
+                format!("leds = [0, 1]\nring = {{ centre = [9, 9, 9, 9], {ring}"),
+                "ring.centre",
+            ),
+        ] {
+            let text = error(check(
+                port,
+                "count",
+                case(&[part("a", "Hub", "Ring", &fields)]),
+            ));
+            let start = "The file has a mistake:\n\nPart 1, a: invalid length";
+            assert!(text.starts_with(start), "{text}");
+            assert!(text.contains(&format!("in `{place}`. Correct")), "{text}");
+        }
+    });
+}

@@ -39,7 +39,8 @@ const ASKER: Asker = Asker {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawCase {
-    size: Point,
+    /// A list of any length, because the TOML reader drops what's left over from a fixed one here.
+    size: Vec<f64>,
     part: Vec<toml::Table>,
 }
 
@@ -129,7 +130,8 @@ pub(crate) fn read(path: &Path) -> Result<Case> {
         parts: Vec::new(),
         mistakes: Vec::new(),
     };
-    let size = Some(size).filter(|size| size.iter().all(|side| side.is_finite() && *side > 0.0));
+    let size = Point::try_from(size).ok();
+    let size = size.filter(|size| size.iter().all(|side| side.is_finite() && *side > 0.0));
     if size.is_none() {
         case.mistakes.push(Mistake {
             number: 0,
