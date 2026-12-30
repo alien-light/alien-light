@@ -116,7 +116,7 @@ fn a_sweep_reaches_the_devices() {
             hint::spin_loop();
         }
     };
-    let found = in_file("climb-real-sweep", file, |file| {
+    let (found, stopped) = in_file("climb-real-sweep", file, |file| {
         let mut child = run(&server, file, &["--sweep", "-y"]).spawn().unwrap();
         let found = thread::scope(|scope| {
             (0..threads).for_each(|_| drop(scope.spawn(work)));
@@ -129,14 +129,21 @@ fn a_sweep_reaches_the_devices() {
             done.store(true, Ordering::Relaxed);
             found
         });
+        let stopped = child.try_wait().unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
-        found
+        (found, stopped)
     });
+    assert_eq!(stopped, None, "it should run until it's stopped");
     // The part is level, so a climb gives its ends the same colour.
     match found {
         Some(colours) => assert_ne!(colours[0], colours[7], "{colours:?}"),
-        None => eprintln!("the load stayed idle or full, so this couldn't check the sweep"),
+        None => {
+            let changes = server.changes();
+            let is_sent = changes.iter().any(|each| each.colours.is_some());
+            assert!(is_sent, "it should send colours: {changes:?}");
+            eprintln!("the load stayed idle or full, so this couldn't check the sweep");
+        }
     }
 }
 
