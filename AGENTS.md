@@ -49,7 +49,7 @@ Follow [the Rust testing opinion](https://awesome-humans.net/rust/opinions/testi
 - **Use the made-up clock in `run.rs` for anything there that takes time.** Its `play` helper runs a load in made-up seconds, with events such as a restart of OpenRGB. The client still keeps changes to one device 200 ms apart in real time, so each one makes a test slower.
 - **Never depend on this PC's load.** Give the engine a load, or the program `--simulate-load`. A test that reads the real load has to pass whatever it is.
 - **Use a closed port only to test what's said about one,** because Windows takes about 2 seconds to report it. `with_no_devices` checks a layout by itself without one.
-- **Wait for the program with `wait_until` or `ended`,** which say why they gave up. A bare loop hangs until nextest stops it.
+- **Wait for the program with a helper from `tests/it/main.rs`,** which gives up and says why. Use `wait_until` for what it does, `wait_until_says` or `first_lines` for what it prints, and `ended` for its end. A bare loop or read hangs until nextest stops it.
 - **Name a test as a sentence that says what holds,** such as `a_repeat_never_goes_to_an_old_id`.
 - **Show the value in an `assert!`,** as in `assert!(gap >= GAP, "{gap:?}")`, so a failure in CI says what was wrong.
 
