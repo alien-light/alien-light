@@ -1,4 +1,4 @@
-//! Reads a case file, which says where the LEDs in a PC are.
+//! Reads a layout, which is a file that says where the LEDs in a space are.
 //!
 //! People share these files, so nothing in one is trusted. Its size and its number of parts are
 //! checked before the work that grows with them.
@@ -23,7 +23,7 @@ const MAX_PARTS: usize = 500;
 /// The most LEDs that all the parts can have together.
 const MAX_LEDS: u16 = 10_000;
 
-/// How far outside the case a position can be, in millimetres, to leave room for rounding.
+/// How far outside the layout a position can be, in millimetres, to leave room for rounding.
 const ROUNDING: f64 = 0.001;
 
 /// Words a mistake for someone who's writing a file.
@@ -38,7 +38,7 @@ const ASKER: Asker = Asker {
 /// The file as TOML has it. A part is read later, so an error can name it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawCase {
+struct RawLayout {
     /// A list of any length, because the TOML reader drops what's left over from a fixed one here.
     size: Vec<f64>,
     part: Vec<toml::Table>,
@@ -81,21 +81,21 @@ struct Ring {
 #[serde(remote = "Facing")]
 enum Side {
     #[serde(rename = "x")]
-    Front,
+    X,
     #[serde(rename = "-x")]
-    Back,
+    MinusX,
     #[serde(rename = "y")]
-    Inwards,
+    Y,
     #[serde(rename = "-y")]
-    Glass,
+    MinusY,
     #[serde(rename = "z")]
-    Top,
+    Z,
     #[serde(rename = "-z")]
-    Bottom,
+    MinusZ,
 }
 
 /// What a file says, and what's wrong with it.
-pub(crate) struct Case {
+pub(crate) struct Layout {
     /// The parts whose LEDs are known, even if something else about them is wrong.
     pub(crate) parts: Vec<Part>,
     pub(crate) mistakes: Vec<Mistake>,
@@ -110,32 +110,32 @@ pub(crate) struct Part {
 }
 
 pub(crate) struct Mistake {
-    /// The part's place in the file, or 0 for the case itself.
+    /// The part's place in the file, or 0 for the layout itself.
     pub(crate) number: usize,
     pub(crate) text: String,
 }
 
 /// Reads a file, and finds the mistakes that show without OpenRGB.
 ///
-/// Returns an error if the file can't be read, isn't a case file at all, or is over a limit.
-pub(crate) fn read(path: &Path) -> Result<Case> {
-    let RawCase { size, part: tables } = parse(&load(path)?)?;
+/// Returns an error if the file can't be read, isn't a layout at all, or is over a limit.
+pub(crate) fn read(path: &Path) -> Result<Layout> {
+    let RawLayout { size, part: tables } = parse(&load(path)?)?;
     if tables.len() > MAX_PARTS {
         bail!(
             "The file has {} parts, and the most it can have is {MAX_PARTS}. Take some out.",
             tables.len()
         );
     }
-    let mut case = Case {
+    let mut layout = Layout {
         parts: Vec::new(),
         mistakes: Vec::new(),
     };
     let size = Point::try_from(size).ok();
     let size = size.filter(|size| size.iter().all(|side| side.is_finite() && *side > 0.0));
     if size.is_none() {
-        case.mistakes.push(Mistake {
+        layout.mistakes.push(Mistake {
             number: 0,
-            text: "The case's `size` needs three finite numbers above 0. Correct it, so the \
+            text: "The layout's `size` needs three finite numbers above 0. Correct it, so the \
                    positions can be checked too."
                 .to_owned(),
         });
@@ -146,7 +146,7 @@ pub(crate) fn read(path: &Path) -> Result<Case> {
         let label = format!("Part {number}, {}", clean(name.unwrap_or_default()));
         let mut mistake = |text| {
             let text = format!("{label}: {text}");
-            case.mistakes.push(Mistake { number, text });
+            layout.mistakes.push(Mistake { number, text });
         };
         let raw: RawPart = match table.try_into() {
             Ok(raw) => raw,
@@ -179,13 +179,13 @@ pub(crate) fn read(path: &Path) -> Result<Case> {
             zone: raw.zone,
             leds,
         };
-        case.parts.push(Part {
+        layout.parts.push(Part {
             number,
             label,
             target,
         });
     }
-    Ok(case)
+    Ok(layout)
 }
 
 /// Reads the file's text, and stops at the limit.
@@ -211,10 +211,10 @@ fn load(path: &Path) -> Result<String> {
     }
     String::from_utf8(bytes)
         .ok()
-        .context("The file isn't UTF-8 text. Check that it's a case file, and save it as UTF-8.")
+        .context("The file isn't UTF-8 text. Check that it's a layout, and save it as UTF-8.")
 }
 
-fn parse(text: &str) -> Result<RawCase> {
+fn parse(text: &str) -> Result<RawLayout> {
     toml::from_str(text).map_err(|error: toml::de::Error| {
         // A field that's missing from the whole file has no place in it.
         let start = error.span().filter(|span| span.end > 0);
@@ -306,7 +306,7 @@ fn leds([first, last]: [i64; 2], left: &mut u16) -> Result<(Leds, u16), String> 
     Ok((Leds { first, last }, count))
 }
 
-/// Says which LED is the first that isn't in the case, if any.
+/// Says which LED is the first that isn't in the layout, if any.
 fn outside(shape: Shape, size: Point, leds: Leds, count: u16) -> Option<String> {
     let is_outside = |place: &Point| {
         let mut sides = place.iter().zip(size);
@@ -316,9 +316,9 @@ fn outside(shape: Shape, size: Point, leds: Leds, count: u16) -> Option<String> 
     let (step, place) = places.find(|(_, place)| is_outside(place))?;
     let led = leds.first.saturating_add(step);
     let [x, y, z] = place.map(|at| (at * 100.0).round() / 100.0);
-    let [length, depth, height] = size;
+    let [width, depth, height] = size;
     Some(format!(
-        "LED {led} is at [{x}, {y}, {z}], outside the case. Keep each position between [0, 0, 0] \
-         and the case's size, [{length}, {depth}, {height}]."
+        "LED {led} is at [{x}, {y}, {z}], outside the layout. Keep each position between [0, 0, 0] \
+         and the layout's size, [{width}, {depth}, {height}]."
     ))
 }

@@ -71,15 +71,15 @@ fn point(name: &str, device: &str, zone: &str, leds: &str) -> String {
     part(name, device, zone, &rest)
 }
 
-/// A file with these parts, for a case that's 100 long, 50 deep, and 200 high.
-fn case(parts: &[String]) -> String {
+/// A layout with these parts, that's 100 wide, 50 deep, and 200 high.
+fn layout(parts: &[String]) -> String {
     format!("size = [100, 50, 200]\n{}", parts.concat())
 }
 
 #[test]
 fn the_example_file_is_fine_with_and_without_openrgb() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let example: PathBuf = [example, "../../docs/example-case.toml".as_ref()]
+    let example: PathBuf = [example, "../../docs/example-layout.toml".as_ref()]
         .iter()
         .collect();
     let known = "Example Fan Hub @ USB 1: Channel 1 8, Channel 2 8 = 16
@@ -102,7 +102,7 @@ fn the_example_file_is_fine_with_and_without_openrgb() {
 
 #[test]
 fn an_openrgb_that_cannot_list_devices_leaves_them_unchecked() {
-    let file = case(&[point("a", "Hub", "Ring", "[0, 7]")]);
+    let file = layout(&[point("a", "Hub", "Ring", "[0, 7]")]);
     for (known, fault, advice) in [
         ("", Fault::None, "OpenRGB hasn't found any devices."),
         (DEVICES, Fault::Version(5), "This OpenRGB is too old."),
@@ -187,18 +187,18 @@ const SHAPES: [(&str, &str, &str); 17] = [
     (
         // The top LED is the third, and only it is too high.
         "leds = [4, 7]\nring = { centre = [50, 25, 195], radius = 10, facing = '-y', start = 180, clockwise = true }",
-        "LED 6 is at [50, 25, 205], outside the case.",
-        "between [0, 0, 0] and the case's size, [100, 50, 200].",
+        "LED 6 is at [50, 25, 205], outside the layout.",
+        "between [0, 0, 0] and the layout's size, [100, 50, 200].",
     ),
     (
         "leds = [0, 7]\nline = { from = [1, 1, 1], to = [1, -0.5, 1] }",
-        "LED 5 is at [1, -0.07, 1], outside the case.",
-        "between [0, 0, 0] and the case's size, [100, 50, 200].",
+        "LED 5 is at [1, -0.07, 1], outside the layout.",
+        "between [0, 0, 0] and the layout's size, [100, 50, 200].",
     ),
     (
         "leds = [4294967295, 4294967295]\npoint = [1, 1, 201]",
-        "LED 4294967295 is at [1, 1, 201], outside the case.",
-        "between [0, 0, 0] and the case's size, [100, 50, 200].",
+        "LED 4294967295 is at [1, 1, 201], outside the layout.",
+        "between [0, 0, 0] and the layout's size, [100, 50, 200].",
     ),
 ];
 
@@ -207,7 +207,7 @@ fn each_mistake_in_a_part_names_it_without_openrgb() {
     with_openrgb_closed(|port| {
         for (fields, start, end) in SHAPES {
             let first = point("fine", "Hub", "One", "[0, 0]");
-            let file = case(&[first, part("top fan", "Hub", "Ring", fields)]);
+            let file = layout(&[first, part("top fan", "Hub", "Ring", fields)]);
             let text = error(check(port, "shapes", file));
             let start = format!("The file has a mistake:\n\nPart 2, top fan: {start}");
             assert!(text.starts_with(&start), "{text}");
@@ -244,7 +244,7 @@ fn each_part_that_does_not_fit_the_devices_is_named_and_nothing_is_sent() {
         if !location.is_empty() {
             rest.push_str(&format!("\nlocation = '{location}'"));
         }
-        let file = case(&[part("top fan", device, zone, &rest)]);
+        let file = layout(&[part("top fan", device, zone, &rest)]);
         let text = error(check(server.port(), "targets", file));
         let start = format!("The file has a mistake:\n\nPart 1, top fan: {start}");
         assert!(text.starts_with(&start), "{text}");
@@ -268,9 +268,12 @@ fn an_led_in_two_parts_names_both() {
     ];
     let expected = "The file has a mistake:\n\nPart 2, b: LEDs 3 to 4 of Ring are also in Part 1, \
                     a. Keep each LED in only one part.\n";
-    assert_eq!(error(check(server.port(), "clash", case(&same))), expected);
+    assert_eq!(
+        error(check(server.port(), "clash", layout(&same))),
+        expected
+    );
     // Without OpenRGB, the same names are enough to tell.
-    let text = with_openrgb_closed(|port| error(check(port, "clash", case(&same))));
+    let text = with_openrgb_closed(|port| error(check(port, "clash", layout(&same))));
     assert!(text.starts_with(expected), "{text}");
 
     // Two pieces of one location are the same device, and only OpenRGB can tell.
@@ -278,7 +281,7 @@ fn an_led_in_two_parts_names_both() {
         stick("a", "0x19", "[0, 1]"),
         stick("b", "address 0x19", "[1, 2]"),
     ];
-    let text = error(check(server.port(), "clash", case(&pieces)));
+    let text = error(check(server.port(), "clash", layout(&pieces)));
     let expected = "Part 2, b: LED 1 of Stick is also in Part 1, a.";
     assert!(text.contains(expected), "{text}");
 
@@ -289,14 +292,14 @@ fn an_led_in_two_parts_names_both() {
         point("d", "Hub", "Ring", "[0, 0]"),
         point("e", "Hub", "One", "[0, 0]"),
     ];
-    printed(check(server.port(), "clash", case(&apart)));
+    printed(check(server.port(), "clash", layout(&apart)));
     assert!(server.changes().is_empty());
 }
 
 #[test]
 fn every_mistake_is_listed_in_the_order_of_the_file() {
     let server = server();
-    let file = case(&[
+    let file = layout(&[
         point("a", "Hub", "ring", "[0, 0]"),
         part("b", "Hub", "Ring", "leds = [0, 9]\npoint = [1, 1, 201]"),
         part("c", "Hub", "Ring", "leds = [0, 0]"),
@@ -306,7 +309,7 @@ fn every_mistake_is_listed_in_the_order_of_the_file() {
     let starts = [
         "The file has 5 mistakes:",
         "Part 1, a: Hub has no zone named ring.",
-        "Part 2, b: LED 0 is at [1, 1, 201], outside the case.",
+        "Part 2, b: LED 0 is at [1, 1, 201], outside the layout.",
         "Part 2, b: Ring has 8 LEDs.",
         "Part 3, c: it has no shape.",
         "Part 3, c: LED 0 of Ring is also in Part 2, b.",
@@ -318,7 +321,7 @@ fn every_mistake_is_listed_in_the_order_of_the_file() {
 
     // Only the first 20 are shown.
     let parts = vec![part("a", "Hub", "Ring", ""); 23];
-    let text = error(check(server.port(), "order", case(&parts)));
+    let text = error(check(server.port(), "order", layout(&parts)));
     assert!(text.starts_with("The file has 23 mistakes:"), "{text}");
     assert_eq!(text.matches("missing field").count(), 20);
     let end = "Correct these to see the rest. More mistakes: 3.\n";
@@ -333,7 +336,7 @@ fn a_file_over_a_limit_is_refused_before_openrgb_is_asked() {
         assert_eq!(text, format!("{expected}\n"));
         assert_eq!(server.connections(), 0);
     };
-    let fine = case(&[point("a", "Hub", "Ring", "[0, 7]")]);
+    let fine = layout(&[point("a", "Hub", "Ring", "[0, 7]")]);
     let room = 256 * 1024 - fine.len() - 1;
     let filled = |extra| format!("{fine}#{}", "a".repeat(room + extra));
     refused(
@@ -341,7 +344,7 @@ fn a_file_over_a_limit_is_refused_before_openrgb_is_asked() {
         "The file is bigger than 256 KiB, the most it can be. Take out some parts or comments.",
     );
     refused(
-        &case(&vec!["[[part]]\n".to_owned(); 501]),
+        &layout(&vec!["[[part]]\n".to_owned(); 501]),
         "The file has 501 parts, and the most it can have is 500. Take some out.",
     );
     printed(check(server.port(), "limits", filled(0)));
@@ -351,7 +354,7 @@ fn a_file_over_a_limit_is_refused_before_openrgb_is_asked() {
         point("a", "Hub", "Ring", "[0, 5999]"),
         point("b", "Hub", "One", "[0, 4000]"),
     ];
-    let text = error(check(server.port(), "limits", case(&long)));
+    let text = error(check(server.port(), "limits", layout(&long)));
     assert!(text.contains("Part 2, b: it takes the file over"), "{text}");
 }
 
@@ -391,10 +394,10 @@ fn a_file_that_makes_no_sense_says_where_and_prints_nothing_unsafe() {
         let text = error(check_file(port, Path::new("no-such\u{1b}.toml")));
         let start = "no-such\u{fffd}.toml couldn't be read. Check its name,";
         assert!(text.starts_with(start), "{text}");
-        // The names in a part are cleaned too, and a case has to have a size.
+        // The names in a part are cleaned too, and a layout has to have a size.
         let bad = "size = [1, 0, nan]\n[[part]]\nname = \"a\\u001b[2J\"\n\"\\u001b\" = 1";
         let text = error(check(port, "sense", bad));
-        assert!(text.contains("The case's `size` needs three finite numbers above 0."));
+        assert!(text.contains("The layout's `size` needs three finite numbers above 0."));
         let named = "Part 1, a\u{fffd}[2J: unknown field `\u{fffd}`";
         assert!(text.contains(named), "{text}");
     });
@@ -407,7 +410,7 @@ fn a_list_with_too_many_or_too_few_numbers_is_a_mistake() {
     with_openrgb_closed(|port| {
         for size in ["[100, 50, 200, 1]", "[100,5, 50, 200]", "[100, 50]", "[]"] {
             let text = error(check(port, "count", format!("size = {size}\n{fine}")));
-            let start = "The file has a mistake:\n\nThe case's `size` needs three finite numbers";
+            let start = "The file has a mistake:\n\nThe layout's `size` needs three finite numbers";
             assert!(text.starts_with(start), "{size}: {text}");
         }
         for (fields, place) in [
@@ -429,7 +432,7 @@ fn a_list_with_too_many_or_too_few_numbers_is_a_mistake() {
             let text = error(check(
                 port,
                 "count",
-                case(&[part("a", "Hub", "Ring", &fields)]),
+                layout(&[part("a", "Hub", "Ring", &fields)]),
             ));
             let start = "The file has a mistake:\n\nPart 1, a: invalid length";
             assert!(text.starts_with(start), "{text}");

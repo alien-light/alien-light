@@ -1,10 +1,13 @@
-# Says where the LEDs in a PC are. The names here are made up, so copy this file and change them.
-# Check your copy with `alien-light check my-case.toml`, which changes no lights.
+# A layout says where the LEDs in a space are. It can be any space, and this one is a PC, which is
+# what Alien Light lights today. The names are made up, so copy this file and change them. Check your
+# copy with `alien-light check my-layout.toml`, which changes no lights.
 
-# Every number is in millimetres, from the corner that's lowest, furthest back, and at the glass:
-#   x runs from the back of the case to the front.
-#   y runs from the glass inwards.
-#   z runs from the bottom up.
+# Choose where to stand, and keep to it for every position. For a PC, look through the glass. For a
+# room, you might stand in the doorway, and measure from the floor at the left end of that wall.
+# Every number is in millimetres, from the corner that's lowest, furthest left, and nearest you:
+#   x runs from left to right.
+#   y runs away from you.
+#   z runs up.
 # The size is the furthest that x, y, and z go. A part can't be outside it.
 size = [420, 270, 380]
 
@@ -17,16 +20,14 @@ size = [420, 270, 380]
 
 # A ring spreads its LEDs evenly round a circle.
 #   facing     The side you look at the ring from:
-#                "-y"  through the glass        "y"   from the far side, across from the glass
-#                "x"   from the front           "-x"  from the back
+#                "-y"  from where you stand     "y"   from the far side
+#                "x"   from the right           "-x"  from the left
 #                "z"   from above               "-z"  from below
 #   start      Where the first LED is, in degrees clockwise as you see it from that side.
 #              On an upright ring, 0 is straight up, 90 is 3 o'clock, and 180 is the bottom.
-#              On a ring that lies flat, 0 is towards the front of the case. So 90 is towards the
-#              glass if you look from above, and away from the glass if you look from below.
+#              On a ring that lies flat, 0 is towards x, which is to your right. So 90 is towards
+#              you if you look from above, and away from you if you look from below.
 #   clockwise  Whether the LEDs run clockwise as you see them from that side.
-# This is for a case with the glass on its left as you face its front. If yours is on the right, a
-# ring is mirrored: use 360 minus the angle for `start`, and swap true and false for `clockwise`.
 [[part]]
 name = "top fan, inner ring"
 device = "Example Fan Hub"

@@ -1,9 +1,9 @@
-//! Works out where each LED of a part is in the case.
+//! Works out where each LED of a part is, in any space.
 
-/// A place in the case, or its size, in millimetres: x runs from the back to the front, y from the
-/// glass inwards, and z up.
+/// A position in a layout, or the layout's size, in millimetres.
 ///
-/// The sides a ring is seen from go by a case with the glass on its left, as you face its front.
+/// The axes go by where someone chose to stand: x runs from left to right, y away from them, and z
+/// up, from the corner that's lowest, furthest left, and nearest them.
 pub type Point = [f64; 3];
 
 /// How a part's LEDs are laid out, from the first to the last.
@@ -24,8 +24,8 @@ pub enum Shape {
         radius: f64,
         /// The side the ring is seen from, which `start` and `clockwise` go by.
         facing: Facing,
-        /// The first LED's angle in degrees, clockwise from the top of the ring. The top of a ring
-        /// that lies flat is the side nearest the front of the case.
+        /// The first LED's angle in degrees, clockwise from the top of the ring. On a ring
+        /// that lies flat, 0 is towards x.
         start: f64,
         /// Whether the LEDs run clockwise.
         clockwise: bool,
@@ -34,35 +34,35 @@ pub enum Shape {
     Point(Point),
 }
 
-/// The side of the case that a ring faces, and so is seen from.
+/// The axis that points from a ring to whoever looks at it, which is the side it's seen from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Facing {
-    /// The front.
-    Front,
-    /// The back.
-    Back,
-    /// The side across from the glass.
-    Inwards,
-    /// The glass.
-    Glass,
-    /// The top, so the ring lies flat.
-    Top,
-    /// The bottom, so the ring lies flat.
-    Bottom,
+    /// From the right.
+    X,
+    /// From the left.
+    MinusX,
+    /// From the far side.
+    Y,
+    /// From the near side.
+    MinusY,
+    /// From above, so the ring lies flat.
+    Z,
+    /// From below, so the ring lies flat.
+    MinusZ,
 }
 
 impl Facing {
     /// Which ways 0 and 90 degrees are from the middle of the ring.
     fn directions(self) -> (Point, Point) {
         const UP: Point = [0.0, 0.0, 1.0];
-        const FRONT: Point = [1.0, 0.0, 0.0];
+        const X: Point = [1.0, 0.0, 0.0];
         match self {
-            Self::Front => (UP, [0.0, 1.0, 0.0]),
-            Self::Back => (UP, [0.0, -1.0, 0.0]),
-            Self::Inwards => (UP, [-1.0, 0.0, 0.0]),
-            Self::Glass => (UP, FRONT),
-            Self::Top => (FRONT, [0.0, -1.0, 0.0]),
-            Self::Bottom => (FRONT, [0.0, 1.0, 0.0]),
+            Self::X => (UP, [0.0, 1.0, 0.0]),
+            Self::MinusX => (UP, [0.0, -1.0, 0.0]),
+            Self::Y => (UP, [-1.0, 0.0, 0.0]),
+            Self::MinusY => (UP, X),
+            Self::Z => (X, [0.0, -1.0, 0.0]),
+            Self::MinusZ => (X, [0.0, 1.0, 0.0]),
         }
     }
 }
@@ -143,10 +143,10 @@ mod tests {
 
     const TOP: Point = [100.0, 50.0, 210.0];
     const BOTTOM: Point = [100.0, 50.0, 190.0];
-    const FRONT: Point = [110.0, 50.0, 200.0];
-    const BACK: Point = [90.0, 50.0, 200.0];
-    const GLASS: Point = [100.0, 40.0, 200.0];
-    const INWARDS: Point = [100.0, 60.0, 200.0];
+    const RIGHT: Point = [110.0, 50.0, 200.0];
+    const LEFT: Point = [90.0, 50.0, 200.0];
+    const NEAR: Point = [100.0, 40.0, 200.0];
+    const FAR: Point = [100.0, 60.0, 200.0];
 
     #[test]
     fn a_line_spreads_its_leds_evenly_from_end_to_end_in_any_direction() {
@@ -167,39 +167,39 @@ mod tests {
 
     #[test]
     fn an_upright_ring_starts_at_the_top_and_runs_clockwise_from_each_side() {
-        for (facing, right, left) in [
-            (Facing::Front, INWARDS, GLASS),
-            (Facing::Back, GLASS, INWARDS),
-            (Facing::Glass, FRONT, BACK),
-            (Facing::Inwards, BACK, FRONT),
+        for (facing, three, nine) in [
+            (Facing::X, FAR, NEAR),
+            (Facing::MinusX, NEAR, FAR),
+            (Facing::MinusY, RIGHT, LEFT),
+            (Facing::Y, LEFT, RIGHT),
         ] {
-            check(ring(facing, 0.0, true), &[TOP, right, BOTTOM, left]);
-            check(ring(facing, 90.0, true), &[right, BOTTOM, left, TOP]);
+            check(ring(facing, 0.0, true), &[TOP, three, BOTTOM, nine]);
+            check(ring(facing, 90.0, true), &[three, BOTTOM, nine, TOP]);
         }
     }
 
     #[test]
-    fn a_flat_ring_starts_at_the_front_of_the_case() {
-        let top = [FRONT, GLASS, BACK, INWARDS];
-        check(ring(Facing::Top, 0.0, true), &top);
-        let bottom = [FRONT, INWARDS, BACK, GLASS];
-        check(ring(Facing::Bottom, 0.0, true), &bottom);
+    fn a_flat_ring_starts_towards_x() {
+        let above = [RIGHT, NEAR, LEFT, FAR];
+        check(ring(Facing::Z, 0.0, true), &above);
+        let below = [RIGHT, FAR, LEFT, NEAR];
+        check(ring(Facing::MinusZ, 0.0, true), &below);
     }
 
     #[test]
     fn a_ring_can_start_anywhere_and_run_either_way() {
-        let from_the_bottom = [BOTTOM, BACK, TOP, FRONT];
-        check(ring(Facing::Glass, 180.0, true), &from_the_bottom);
-        check(ring(Facing::Glass, -540.0, true), &from_the_bottom);
-        let anticlockwise = [TOP, BACK, BOTTOM, FRONT];
-        check(ring(Facing::Glass, 0.0, false), &anticlockwise);
+        let from_the_bottom = [BOTTOM, LEFT, TOP, RIGHT];
+        check(ring(Facing::MinusY, 180.0, true), &from_the_bottom);
+        check(ring(Facing::MinusY, -540.0, true), &from_the_bottom);
+        let anticlockwise = [TOP, LEFT, BOTTOM, RIGHT];
+        check(ring(Facing::MinusY, 0.0, false), &anticlockwise);
         // At 1, 5, and 9 o'clock. The sine of 30 degrees is a half, and its cosine is 0.8660254.
         let thirds = [
             [105.0, 50.0, 208.660254],
             [105.0, 50.0, 191.339746],
             [90.0, 50.0, 200.0],
         ];
-        check(ring(Facing::Glass, 30.0, true), &thirds);
+        check(ring(Facing::MinusY, 30.0, true), &thirds);
     }
 
     #[test]

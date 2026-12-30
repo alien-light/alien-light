@@ -1,4 +1,4 @@
-//! `alien-light check`, which says what's wrong with a case file. It only reads from OpenRGB.
+//! `alien-light check`, which says what's wrong with a layout. It only reads from OpenRGB.
 
 use std::{fmt::Write, path::Path, ptr};
 
@@ -6,8 +6,8 @@ use alien_light_openrgb::Device;
 use anyhow::{Result, bail};
 
 use crate::{
-    case::{self, Mistake, Part},
     devices::{NONE_FOUND, PATIENCE, advice},
+    layout::{self, Mistake, Part},
     untrusted::clean,
 };
 
@@ -23,10 +23,10 @@ pub(crate) struct Report {
 
 /// Checks a file, and compares it with the devices if OpenRGB lists any. A mistake is an error.
 pub(crate) fn run(path: &Path, port: u16) -> Result<Report> {
-    let case::Case {
+    let layout::Layout {
         parts,
         mut mistakes,
-    } = case::read(path)?;
+    } = layout::read(path)?;
     let (found, unchecked) = match alien_light_openrgb::devices(port, PATIENCE) {
         Ok(found) if found.is_empty() => (found, Some(NONE_FOUND)),
         Ok(found) => (found, None),

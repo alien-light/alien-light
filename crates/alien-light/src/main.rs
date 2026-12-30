@@ -1,6 +1,6 @@
 //! The `alien-light` program, which shows what Alien Light can see from a terminal, makes the
 //! devices you name follow the load, lights chosen LEDs so you can see where they are, and checks a
-//! file that says where they are.
+//! layout, which is a file that says where they are.
 //!
 //! The names it prints come from outside, so it treats them as untrusted.
 #![warn(
@@ -13,11 +13,11 @@
     clippy::unwrap_used
 )]
 
-mod case;
 mod check;
 mod complete;
 mod devices;
 mod identify;
+mod layout;
 mod load;
 mod meter;
 mod run;
@@ -181,9 +181,9 @@ fn cli() -> Command {
         .value_parser(value_parser!(PathBuf))
         // Tab in bash and PowerShell would insert a file's name without quoting it.
         .value_hint(ValueHint::Other)
-        .help("The file that says where the LEDs are, in TOML");
+        .help("The layout, which is a TOML file that says where the LEDs are");
     let check = Command::new("check")
-        .about("Say what's wrong with a file of where the LEDs are, without changing any device")
+        .about("Say what's wrong with a layout of where the LEDs are, without changing any device")
         .args([file, port]);
     let skill = Arg::new("skill")
         .long("skill")
