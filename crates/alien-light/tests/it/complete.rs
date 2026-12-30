@@ -86,9 +86,9 @@ fn commands_and_options_are_offered_in_each_shell() {
 }
 
 #[test]
-fn the_patterns_of_a_made_up_load_are_offered_in_each_shell() {
+fn the_patterns_of_a_simulated_load_are_offered_in_each_shell() {
     for shell in ["fish", "bash", "zsh", "powershell"] {
-        let patterns = offered(shell, &["run", "--load", ""]);
+        let patterns = offered(shell, &["run", "--simulate-load", ""]);
         assert_eq!(patterns, ["rise", "jump", "blips"], "{shell}");
     }
 }

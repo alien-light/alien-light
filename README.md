@@ -32,7 +32,7 @@ alien-light check pc-layout.toml
 alien-light run --layout pc-layout.toml --dry-run
 alien-light run --layout pc-layout.toml
 alien-light run --layout pc-layout.toml --sweep x
-alien-light run --layout pc-layout.toml --load rise
+alien-light run --layout pc-layout.toml --simulate-load rise
 ```
 
 1. `alien-light devices` lists the devices OpenRGB has found.
@@ -44,7 +44,7 @@ alien-light run --layout pc-layout.toml --load rise
 7. `alien-light run` with `--layout` and `--dry-run` prints the colours as the load climbs from the lowest LEDs to the highest. Below each update, it lists the parts that changed, with the colours of their lowest and highest LEDs.
 8. `alien-light run` with only `--layout` sends those colours to the devices in the layout, and changes no others. An LED on them that's in no part shows the whole load's colour. If the layout has a mistake, it says what `check` would, and changes nothing.
 9. `--sweep` makes the load run along the lowest LEDs, climb, then run back along the highest ones. Without it, LEDs at one height all change together. Choose which way it runs along the lowest ones: `x` is to the right, `-x` to the left, `y` away from you, and `-y` towards you. Add `--dry-run` to see the colours first.
-10. `alien-light run` with `--load` follows a made-up load instead of this PC's, so you can try the lights without making the PC work. It still changes the devices, unless you add `--dry-run`. Give it one of these:
+10. `alien-light run` with `--simulate-load` follows a simulated load instead of this PC's, so you can try the lights without making the PC work. It still changes the devices, unless you add `--dry-run`. Give it one of these:
     - A whole number from 0 to 100 holds that load.
     - `rise` climbs from 0 to 100 over 30 seconds, holds for 10, falls over 30, and holds for 10.
     - `jump` changes between 0 and 100 every 15 seconds.

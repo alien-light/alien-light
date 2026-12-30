@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::{
     layout::Part,
     meter::Meter,
-    readings::{self, MadeUp},
+    readings::{self, SimulatedLoad},
 };
 
 /// How many times to ask the fade for an update between two readings of the load.
@@ -38,14 +38,14 @@ pub(crate) fn once(as_json: bool) -> Result<String> {
 
 /// Prints each update that would be sent, until the output closes or someone stops the program.
 /// It has no way to send one. The load climbs `parts`, if there are any, or sweeps through them if
-/// there's a direction to `sweep` in. It's this PC's load, unless there's a made-up one.
+/// there's a direction to `sweep` in. It's this PC's load, unless there's a simulated one.
 pub(crate) fn dry_run(
     parts: &[Part],
     sweep: Option<Direction>,
-    made_up: Option<MadeUp>,
+    simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
-    let loads = readings::start(made_up)?;
+    let loads = readings::start(simulated)?;
     let start = Instant::now();
     let parts = parts.iter().map(|part| (&*part.label, &*part.places));
     // Sleeping between calls, not until a set time, keeps each gap at least as long as the

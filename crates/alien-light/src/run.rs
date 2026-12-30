@@ -27,7 +27,7 @@ use crate::{
     devices::{NONE_FOUND, PATIENCE, explain},
     layout::{self, Part},
     load::UPDATES_PER_READING,
-    readings::{self, MadeUp},
+    readings::{self, SimulatedLoad},
     target::Target,
     untrusted::clean,
 };
@@ -62,14 +62,14 @@ const AWAKE: Duration = Duration::from_secs(10);
 const MAX_OTHERS: usize = 1024;
 
 /// Makes the named devices follow the load until someone stops the program, then prints how many
-/// colour updates each one got. It's this PC's load, unless there's a made-up one.
+/// colour updates each one got. It's this PC's load, unless there's a simulated one.
 pub(crate) fn run(
     port: u16,
     names: &[&String],
-    made_up: Option<MadeUp>,
+    simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
-    follow(port, made_up, out, |found| {
+    follow(port, simulated, out, |found| {
         Ok(Plan::named(&choose(found, names)?))
     })
 }
@@ -80,11 +80,11 @@ pub(crate) fn climb(
     port: u16,
     path: &Path,
     sweep: Option<Direction>,
-    made_up: Option<MadeUp>,
+    simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
     let layout = layout::read(path)?;
-    follow(port, made_up, out, |found| {
+    follow(port, simulated, out, |found| {
         if found.is_empty() {
             bail!(NONE_FOUND);
         }
@@ -95,14 +95,14 @@ pub(crate) fn climb(
 /// Follows the load with what `plan` makes of the devices OpenRGB has found.
 fn follow(
     port: u16,
-    made_up: Option<MadeUp>,
+    simulated: Option<SimulatedLoad>,
     mut out: impl Write,
     plan: impl FnOnce(&[Device]) -> Result<Plan>,
 ) -> Result<io::Result<()>> {
     let mut client = Client::connect(port, PATIENCE).map_err(explain)?;
     let found = client.devices().map_err(explain)?;
     let plan = plan(&found)?;
-    let loads = readings::start(made_up)?;
+    let loads = readings::start(simulated)?;
     let stop = stop_flag()?;
 
     let mut run = Run::new(client, plan, &found, Terminal(Instant::now()), stop);

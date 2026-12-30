@@ -1,4 +1,5 @@
-//! The loads that `alien-light run` follows, which are this PC's, or made up with `--load`.
+//! The loads that `alien-light run` follows, which are this PC's, or simulated with
+//! `--simulate-load`.
 
 use std::{
     io::{self, Write},
@@ -10,18 +11,18 @@ use anyhow::Result;
 
 use crate::meter::Meter;
 
-/// The patterns that `--load` takes as well as a number, for Tab to offer.
+/// The patterns that `--simulate-load` takes as well as a number, for Tab to offer.
 pub(crate) const PATTERNS: [&str; 3] = ["rise", "jump", "blips"];
 
-/// A made-up load, as a percentage for each reading. It repeats after the last one.
+/// A simulated load, as a percentage for each reading. It repeats after the last one.
 ///
 /// It counts readings and not the time, so it's the same on every run. A reading lasts about a
 /// second.
 #[derive(Clone, Debug)]
-pub(crate) struct MadeUp(Vec<f32>);
+pub(crate) struct SimulatedLoad(Vec<f32>);
 
-impl MadeUp {
-    /// Reads what `--load` was given.
+impl SimulatedLoad {
+    /// Reads what `--simulate-load` was given.
     pub(crate) fn parse(given: &str) -> Result<Self, &'static str> {
         let hold = iter::repeat_n::<f32>;
         let risen = |readings: u8| f32::from(readings) / 30.0 * 100.0;
@@ -55,30 +56,30 @@ impl MadeUp {
     }
 }
 
-/// Starts the readings to follow: the made-up ones if there are any, and otherwise this PC's.
+/// Starts the readings to follow: the simulated ones if there are any, and otherwise this PC's.
 ///
-/// It says when they're made up, so call it once nothing else can be wrong with the command.
-pub(crate) fn start(made_up: Option<MadeUp>) -> Result<Box<dyn Iterator<Item = Load>>> {
-    let Some(made_up) = made_up else {
+/// It says when they're simulated, so call it once nothing else can be wrong with the command.
+pub(crate) fn start(simulated: Option<SimulatedLoad>) -> Result<Box<dyn Iterator<Item = Load>>> {
+    let Some(simulated) = simulated else {
         let mut meter = Meter::start()?;
         return Ok(Box::new(iter::repeat_with(move || meter.read())));
     };
     // The load is still followed if standard error is closed.
     let _ = writeln!(
         io::stderr(),
-        "Alien Light is following a made-up load, not this PC's. To follow this PC's, leave out \
-         `--load`."
+        "Alien Light is following a simulated load, not this PC's. To follow this PC's, leave out \
+         `--simulate-load`."
     );
-    Ok(Box::new(made_up.loads()))
+    Ok(Box::new(simulated.loads()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Load, MadeUp};
+    use super::{Load, SimulatedLoad};
 
     /// The CPU's load in each of the first readings, after a check that nothing else has a load.
     fn cpu(given: &str, readings: usize) -> Vec<f32> {
-        let loads = MadeUp::parse(given).unwrap().loads().take(readings);
+        let loads = SimulatedLoad::parse(given).unwrap().loads().take(readings);
         let cpu = |load: Load| {
             assert_eq!((load.gpu, load.memory), (None, 0.0), "{given}");
             load.cpu
