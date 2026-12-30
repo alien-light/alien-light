@@ -12,6 +12,7 @@ mod readings;
 mod run;
 
 use std::{
+    io::Read,
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -42,13 +43,27 @@ fn run(known: Vec<Device>, fault: Fault, extra: &[&str]) -> Output {
 /// that never does what's expected fails with a reason.
 const PATIENT: Duration = Duration::from_secs(15);
 
-/// Waits for something that the program does, and fails if it ends or takes too long first.
+/// Waits for something that the program does. If it ends or takes too long first, this makes sure
+/// that it has ended, and fails with what's left of its standard error.
 #[track_caller]
 fn wait_until(child: &mut Child, is_done: impl Fn() -> bool) {
     let started = Instant::now();
     while !is_done() {
-        assert_eq!(child.try_wait().unwrap(), None, "it should still run");
-        assert!(started.elapsed() < PATIENT, "it should have acted by now");
+        let has_ended = child.try_wait().unwrap().is_some();
+        if has_ended || started.elapsed() > PATIENT {
+            child.kill().unwrap();
+            let status = child.wait().unwrap();
+            let mut errors = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                stderr.read_to_string(&mut errors).unwrap();
+            }
+            let why = if has_ended {
+                "still run"
+            } else {
+                "have acted by now"
+            };
+            panic!("it should {why}: {status}: {errors}");
+        }
         thread::sleep(Duration::from_millis(10));
     }
 }

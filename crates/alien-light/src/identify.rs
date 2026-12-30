@@ -187,13 +187,13 @@ mod tests {
     use std::{
         sync::atomic::{AtomicBool, Ordering},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use alien_light_openrgb::Client;
     use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, message, sample_devices};
 
-    use super::{ASKER, Leds, Target, light};
+    use super::{ASKER, Leds, PATIENCE, QUICK, Target, light, send_blue};
 
     // From DESIGN.md, and halfway between each two of them.
     const IDLE: [u8; 3] = [0x2a, 0x5c, 0xff];
@@ -470,6 +470,29 @@ mod tests {
         let (changes, error) = play(known, Fault::None, &target, changes);
         assert_eq!(error, "");
         assert_eq!(sent(&changes[2..]), [(1, Some(IDLE))]);
+    }
+
+    #[test]
+    fn the_last_blue_gets_only_the_short_time_limit() {
+        let server = FakeServer::start(list(&[(1, "Hub", FIRST)]), Fault::None);
+        let mut client = Client::connect(server.port(), PATIENCE).unwrap();
+        let hub = client.devices().unwrap().remove(0);
+        client.choose_led_mode(&hub).unwrap();
+        let took = thread::scope(|scope| {
+            let leaving = scope.spawn(|| {
+                let started = Instant::now();
+                send_blue(&mut client, &hub).unwrap();
+                started.elapsed()
+            });
+            // The client waits 200 ms between the two, so only the second is never answered.
+            while server.changes().len() < 2 && !leaving.is_finished() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            server.set_fault(Fault::Silent(1050));
+            leaving.join().unwrap()
+        });
+        assert_eq!(sent(&server.changes()[1..]), [(1, Some(IDLE)); 2]);
+        assert!(took < QUICK * 3, "{took:?}");
     }
 
     #[test]
