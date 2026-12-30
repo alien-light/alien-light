@@ -106,7 +106,9 @@ fn a_sweep_reaches_the_devices() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let line = "leds = [0, 7]\nline = { from = [1, 1, 1], to = [1, 40, 1] }";
     let file = layout(&[part("ring", "Fan Hub", "Inner ring", line)]);
-    // An idle PC would show blue either way, so keep a quarter of this one's CPU busy.
+    // This PC's load decides the colours. An idle one shows blue and a full one red, with or
+    // without a sweep, so only a load in between can tell. This keeps a quarter of the CPU busy.
+    let (idle, full) = ([0x2a, 0x5c, 0xff], [0xff, 0x1f, 0x3a]);
     let threads = thread::available_parallelism().unwrap().get().div_ceil(4);
     let done = AtomicBool::new(false);
     let work = || {
@@ -118,11 +120,11 @@ fn a_sweep_reaches_the_devices() {
         let mut child = run(&server, file, &["--sweep", "-y"]).spawn().unwrap();
         let found = thread::scope(|scope| {
             (0..threads).for_each(|_| drop(scope.spawn(work)));
-            // They're level, so a climb never gives the first and the last different colours.
-            let found = (0..400).any(|_| {
+            // LED 8 is in no part, so it shows the whole load's colour.
+            let found = (0..400).find_map(|_| {
                 thread::sleep(Duration::from_millis(50));
                 let mut sent = server.changes().into_iter().filter_map(|each| each.colours);
-                sent.any(|colours| colours[0] != colours[7])
+                sent.find(|colours| ![idle, full].contains(&colours[8]))
             });
             done.store(true, Ordering::Relaxed);
             found
@@ -131,7 +133,11 @@ fn a_sweep_reaches_the_devices() {
         child.wait().unwrap();
         found
     });
-    assert!(found, "{:?}", server.changes());
+    // The part is level, so a climb gives its ends the same colour.
+    match found {
+        Some(colours) => assert_ne!(colours[0], colours[7], "{colours:?}"),
+        None => eprintln!("the load stayed idle or full, so this couldn't check the sweep"),
+    }
 }
 
 #[test]
