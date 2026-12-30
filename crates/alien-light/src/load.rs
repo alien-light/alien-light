@@ -17,9 +17,9 @@ use crate::{layout::Part, meter::Meter};
 
 /// How many times to ask the fade for an update between two readings of the load.
 ///
-/// That's a reading each second. A fade takes 2 seconds, so reading more often would barely show.
-/// Each reading also costs far more than asking the fade does, and NVIDIA's driver averages a
-/// GPU's load over up to a second anyway.
+/// That's a reading each second. A whole fade takes 2 seconds, or 4 in a sweep, so reading more
+/// often would barely show. Each reading also costs far more than asking the fade does, and
+/// NVIDIA's driver averages a GPU's load over up to a second anyway.
 pub(crate) const UPDATES_PER_READING: u32 = 5;
 
 /// Reads the loads once, and describes them as text, or as JSON.

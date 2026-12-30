@@ -1,7 +1,12 @@
 //! Works out each LED's colour from the load and how far along the load's path the LED is. The path
 //! goes by height, or sweeps along the lowest LEDs, up, and back along the highest.
 
-use crate::{Colour, Point, ROUNDING, colour_at};
+use std::time::Duration;
+
+use crate::{
+    Colour, Point, ROUNDING, colour_at,
+    fade::{WHOLE_FADE, WHOLE_SWEEP},
+};
 
 /// How much of the path the change from idle to full is spread over, as a share of it.
 const SOFTNESS: f32 = 0.5;
@@ -46,6 +51,7 @@ pub struct Climb {
     /// an LED that shows the whole load's colour.
     shares: Vec<Option<f32>>,
     ends: Vec<Ends>,
+    whole_fade: Duration,
 }
 
 impl Climb {
@@ -80,6 +86,7 @@ impl Climb {
         Self {
             shares: shares.collect(),
             ends: paths.iter().map(|path| ends(path)).collect(),
+            whole_fade: sweep.map_or(WHOLE_FADE, |_| WHOLE_SWEEP),
         }
     }
 
@@ -99,6 +106,11 @@ impl Climb {
     #[must_use]
     pub fn ends(&self) -> &[Ends] {
         &self.ends
+    }
+
+    /// How long the fade from idle to full takes.
+    pub(crate) fn whole_fade(&self) -> Duration {
+        self.whole_fade
     }
 }
 

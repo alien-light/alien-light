@@ -16,7 +16,11 @@ use crate::{Climb, Colour, Load, colour_at, position};
 pub const UPDATE_GAP: Duration = Duration::from_millis(200);
 
 /// How long the fade from idle to full takes. A smaller change takes less, in proportion.
-const WHOLE_FADE: Duration = Duration::from_secs(2);
+pub(crate) const WHOLE_FADE: Duration = Duration::from_secs(2);
+
+/// Does what [`WHOLE_FADE`] does, for a sweep. Its path is longer than a climb's, so in the same
+/// time the light would move too fast.
+pub(crate) const WHOLE_SWEEP: Duration = Duration::from_secs(4);
 
 /// The most time that one update moves the colour by. After a long gap, such as sleep, the fade
 /// goes on from where it was instead of flashing to its end.
@@ -75,7 +79,7 @@ impl Fade {
     #[must_use]
     pub fn update(&mut self, load: Load, now: Duration) -> Option<Colour> {
         let same = |a, b| colour_at(a) == colour_at(b);
-        self.advance(load, now, same).map(colour_at)
+        self.advance(load, now, WHOLE_FADE, same).map(colour_at)
     }
 
     /// Does what [`Fade::update`] does for LEDs that each have their own colour, and returns the
@@ -86,15 +90,17 @@ impl Fade {
     #[must_use]
     pub fn update_climb(&mut self, load: Load, now: Duration, climb: &Climb) -> Option<f32> {
         let same = |a, b| colour_at(a) == colour_at(b) && climb.colours(a).eq(climb.colours(b));
-        self.advance(load, now, same)
+        self.advance(load, now, climb.whole_fade(), same)
     }
 
-    /// Returns the position to show now, if it's time for an update. `same` says whether two
-    /// positions look the same, which is what ends a fade.
+    /// Returns the position to show now, if it's time for an update. `whole` is how long the fade
+    /// from idle to full takes. `same` says whether two positions look the same, which is what ends
+    /// a fade.
     fn advance(
         &mut self,
         load: Load,
         now: Duration,
+        whole: Duration,
         same: impl Fn(f32, f32) -> bool,
     ) -> Option<f32> {
         self.smoothing.add(load, now);
@@ -123,7 +129,7 @@ impl Fade {
         if elapsed < UPDATE_GAP {
             return None;
         }
-        let step = elapsed.min(LONGEST_STEP).div_duration_f32(WHOLE_FADE);
+        let step = elapsed.min(LONGEST_STEP).div_duration_f32(whole);
         let next = target.clamp(shown - step, shown + step);
         self.shown = Some(next);
         self.moved_at = now;
@@ -200,7 +206,9 @@ mod tests {
     use std::time::Duration;
 
     use super::Fade;
-    use crate::{BUSY, Climb, Colour, FULL, IDLE, Load, colour_at, load_colour, position};
+    use crate::{
+        BUSY, Climb, Colour, Direction, FULL, IDLE, Load, colour_at, load_colour, position,
+    };
 
     /// An update, and the millisecond it came at.
     type Update = (u64, Colour);
@@ -487,6 +495,27 @@ mod tests {
             assert_eq!((updates, whole.shown.map(colour_at)), (10, Some(end)));
             assert_ne!(climbed[9], [end; 3]);
             assert_eq!(climbed[10..], [[end; 3]], "{from} to {to}");
+        }
+    }
+
+    #[test]
+    fn a_sweep_takes_four_seconds_and_a_climb_two_and_both_end_exact() {
+        // A line along x, then one LED above it, so a sweep has a different path from a climb.
+        let parts: [&[_]; 2] = [&[[0.0; 3], [90.0, 0.0, 0.0]], &[[0.0, 0.0, 60.0]]];
+        for (sweep, last) in [(None, 5_600), (Some(Direction::X), 7_600)] {
+            let climb = Climb::of_parts(&parts, sweep);
+            for (from, to, end) in [(0.0, 100.0, FULL), (100.0, 0.0, IDLE)] {
+                let mut fade = Fade::default();
+                let updates = (0..20_000).step_by(200).filter_map(|time| {
+                    let load = cpu(if time < 1_000 { from } else { to });
+                    let position = fade.update_climb(load, Duration::from_millis(time), &climb)?;
+                    Some((time, climb.colours(position).collect::<Vec<_>>()))
+                });
+                let updates: Vec<_> = updates.collect();
+                // As without a layout, smoothing holds the first change back until 3.8 seconds.
+                assert_eq!(updates[1].0, 3_800, "{sweep:?}, {from} to {to}");
+                assert_eq!(updates.last(), Some(&(last, vec![end; 3])), "{sweep:?}");
+            }
         }
     }
 }
