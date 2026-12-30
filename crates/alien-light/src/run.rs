@@ -8,7 +8,7 @@
 use std::{
     collections::BTreeSet,
     io::{self, Write},
-    iter, mem,
+    mem,
     path::Path,
     sync::{
         Arc,
@@ -27,7 +27,7 @@ use crate::{
     devices::{NONE_FOUND, PATIENCE, explain},
     layout::{self, Part},
     load::UPDATES_PER_READING,
-    meter::Meter,
+    readings::{self, MadeUp},
     target::Target,
     untrusted::clean,
 };
@@ -62,9 +62,16 @@ const AWAKE: Duration = Duration::from_secs(10);
 const MAX_OTHERS: usize = 1024;
 
 /// Makes the named devices follow the load until someone stops the program, then prints how many
-/// colour updates each one got.
-pub(crate) fn run(port: u16, names: &[&String], out: impl Write) -> Result<io::Result<()>> {
-    follow(port, out, |found| Ok(Plan::named(&choose(found, names)?)))
+/// colour updates each one got. It's this PC's load, unless there's a made-up one.
+pub(crate) fn run(
+    port: u16,
+    names: &[&String],
+    made_up: Option<MadeUp>,
+    out: impl Write,
+) -> Result<io::Result<()>> {
+    follow(port, made_up, out, |found| {
+        Ok(Plan::named(&choose(found, names)?))
+    })
 }
 
 /// Does what [`run`] does for the devices in a layout, where the load climbs their LEDs, or sweeps
@@ -73,10 +80,11 @@ pub(crate) fn climb(
     port: u16,
     path: &Path,
     sweep: Option<Direction>,
+    made_up: Option<MadeUp>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
     let layout = layout::read(path)?;
-    follow(port, out, |found| {
+    follow(port, made_up, out, |found| {
         if found.is_empty() {
             bail!(NONE_FOUND);
         }
@@ -87,17 +95,18 @@ pub(crate) fn climb(
 /// Follows the load with what `plan` makes of the devices OpenRGB has found.
 fn follow(
     port: u16,
+    made_up: Option<MadeUp>,
     mut out: impl Write,
     plan: impl FnOnce(&[Device]) -> Result<Plan>,
 ) -> Result<io::Result<()>> {
     let mut client = Client::connect(port, PATIENCE).map_err(explain)?;
     let found = client.devices().map_err(explain)?;
     let plan = plan(&found)?;
-    let mut meter = Meter::start()?;
+    let loads = readings::start(made_up)?;
     let stop = stop_flag()?;
 
     let mut run = Run::new(client, plan, &found, Terminal(Instant::now()), stop);
-    let ended = run.until_stopped(iter::repeat_with(|| meter.read()));
+    let ended = run.until_stopped(loads);
     let printed = out
         .write_all(run.counts().as_bytes())
         .and_then(|()| out.flush());

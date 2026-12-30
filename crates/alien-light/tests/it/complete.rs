@@ -86,6 +86,14 @@ fn commands_and_options_are_offered_in_each_shell() {
 }
 
 #[test]
+fn the_patterns_of_a_made_up_load_are_offered_in_each_shell() {
+    for shell in ["fish", "bash", "zsh", "powershell"] {
+        let patterns = offered(shell, &["run", "--load", ""]);
+        assert_eq!(patterns, ["rise", "jump", "blips"], "{shell}");
+    }
+}
+
+#[test]
 fn another_programs_variable_changes_nothing() {
     let output = alien_light()
         .env("COMPLETE", "fish")

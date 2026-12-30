@@ -13,7 +13,11 @@ use alien_light::{
 use anyhow::Result;
 use serde_json::json;
 
-use crate::{layout::Part, meter::Meter};
+use crate::{
+    layout::Part,
+    meter::Meter,
+    readings::{self, MadeUp},
+};
 
 /// How many times to ask the fade for an update between two readings of the load.
 ///
@@ -34,16 +38,16 @@ pub(crate) fn once(as_json: bool) -> Result<String> {
 
 /// Prints each update that would be sent, until the output closes or someone stops the program.
 /// It has no way to send one. The load climbs `parts`, if there are any, or sweeps through them if
-/// there's a direction to `sweep` in.
+/// there's a direction to `sweep` in. It's this PC's load, unless there's a made-up one.
 pub(crate) fn dry_run(
     parts: &[Part],
     sweep: Option<Direction>,
+    made_up: Option<MadeUp>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
-    let mut meter = Meter::start()?;
+    let loads = readings::start(made_up)?;
     let start = Instant::now();
     let parts = parts.iter().map(|part| (&*part.label, &*part.places));
-    let loads = std::iter::repeat_with(|| meter.read());
     // Sleeping between calls, not until a set time, keeps each gap at least as long as the
     // fade needs. Otherwise a late call would make the next one too early, and skip it.
     Ok(climb(parts.collect(), sweep, loads, out, || {

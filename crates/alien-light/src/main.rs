@@ -20,6 +20,7 @@ mod identify;
 mod layout;
 mod load;
 mod meter;
+mod readings;
 mod run;
 mod target;
 mod untrusted;
@@ -37,6 +38,8 @@ use clap::{
     builder::{PossibleValuesParser, TypedValueParser},
     value_parser,
 };
+use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
+use readings::{MadeUp, PATTERNS};
 use target::{Leds, Target};
 
 /// The port OpenRGB's server uses unless someone changes it.
@@ -87,19 +90,23 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
             let out = io::stdout().lock();
             let layout = arguments.get_one::<PathBuf>("layout");
             let sweep = arguments.get_one("sweep").copied();
+            let made_up = arguments.get_one::<MadeUp>("load").cloned();
             if arguments.get_flag("dry-run") {
-                let parts = layout.map(|file| check::alone(file)).transpose()?;
-                return printed(load::dry_run(&parts.unwrap_or_default(), sweep, out)?);
+                let parts = layout
+                    .map(|file| check::alone(file))
+                    .transpose()?
+                    .unwrap_or_default();
+                return printed(load::dry_run(&parts, sweep, made_up, out)?);
             }
             let port = arguments
                 .get_one("port")
                 .context("--port should have a default")?;
             if let Some(file) = layout {
-                return printed(run::climb(*port, file, sweep, out)?);
+                return printed(run::climb(*port, file, sweep, made_up, out)?);
             }
             let names = arguments.get_many("device").unwrap_or_default();
             let names: Vec<&String> = names.collect();
-            return printed(run::run(*port, &names, out)?);
+            return printed(run::run(*port, &names, made_up, out)?);
         }
         Some(("identify", arguments)) => {
             let port = arguments
@@ -189,9 +196,22 @@ fn cli() -> Command {
             "Make the load run this way along the layout's lowest LEDs, climb, and run back along \
              the highest",
         );
+    let made_up = Arg::new("load")
+        .long("load")
+        .value_name("WHAT")
+        // Without this, `-5` would be taken for an option, and the error wouldn't say what to use.
+        .allow_hyphen_values(true)
+        .value_parser(MadeUp::parse)
+        .add(ArgValueCandidates::new(|| {
+            PATTERNS.map(CompletionCandidate::new).into()
+        }))
+        .help(
+            "Follow a made-up load instead of this PC's, to try things out: a whole number from 0 \
+             to 100, `rise`, `jump`, or `blips`",
+        );
     let run = Command::new("run")
         .about("Make the devices you name, or the ones in a layout, follow the load until you press Ctrl+C")
-        .args([device, layout, sweep, port.clone(), dry_run]);
+        .args([device, layout, sweep, made_up, port.clone(), dry_run]);
     let one_device = Arg::new("device")
         .long("device")
         .value_name("NAME")
