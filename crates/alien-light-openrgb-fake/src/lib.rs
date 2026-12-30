@@ -51,16 +51,31 @@ pub enum Fault {
 }
 
 /// A message that changes a device, which the fake server got.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Change {
     /// The device's ID.
     pub device: u32,
-    /// The red, green, and blue every LED got, or `None` for a choice of the per-LED mode.
-    pub colour: Option<[u8; 3]>,
-    /// How many LEDs it gave a colour.
-    pub leds: usize,
+    /// The red, green, and blue each LED got, or `None` for a choice of the per-LED mode.
+    pub colours: Option<Vec<[u8; 3]>>,
     /// When it arrived.
     pub at: Instant,
+}
+
+impl Change {
+    /// Returns the one colour every LED got, or `None` for a choice of the per-LED mode.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the LEDs didn't all get the same colour.
+    #[must_use]
+    pub fn colour(&self) -> Option<[u8; 3]> {
+        let colours = self.colours.as_ref()?;
+        assert!(
+            colours.iter().all(|colour| *colour == colours[0]),
+            "every LED should get the same colour"
+        );
+        colours.first().copied()
+    }
 }
 
 /// What the fake server lists and does, which a test can change while it runs.
@@ -361,7 +376,7 @@ fn change(device: u32, kind: u32, payload: &[u8], state: &mut State) -> Vec<u8> 
     let at = Instant::now();
     let known = state.devices.iter().find(|known| known.id == device);
     let known = known.expect("a change should be for a device in the list");
-    let (colour, news) = if kind == 1100 {
+    let (colours, news) = if kind == 1100 {
         assert!(payload.is_empty(), "the choice of a mode has no data");
         state.chosen.insert(device);
         (None, describe(known))
@@ -370,20 +385,18 @@ fn change(device: u32, kind: u32, payload: &[u8], state: &mut State) -> Vec<u8> 
             state.chosen.contains(&device),
             "the per-LED mode should be chosen before a colour is sent"
         );
-        (Some(one_colour(payload, known.leds)), payload.to_vec())
+        (Some(led_colours(payload, known.leds)), payload.to_vec())
     };
-    let leds = payload.len().saturating_sub(6) / 4;
     state.changes.push(Change {
         device,
-        colour,
-        leds,
+        colours,
         at,
     });
     message(device, 1150, &news)
 }
 
-/// Checks a payload that sets every LED to the same colour, and returns that colour.
-fn one_colour(payload: &[u8], leds: u16) -> [u8; 3] {
+/// Checks a payload that sets each LED's colour, and returns the colours in order.
+fn led_colours(payload: &[u8], leds: u16) -> Vec<[u8; 3]> {
     let size = u32::try_from(payload.len()).expect("the payload should be small");
     assert!(
         size >= 10,
@@ -405,13 +418,11 @@ fn one_colour(payload: &[u8], leds: u16) -> [u8; 3] {
         usize::from(leds) * 4,
         "each colour has 4 bytes"
     );
-    let first = &colours[..4];
-    assert!(
-        colours.chunks(4).all(|colour| colour == first),
-        "every LED should get the same colour"
-    );
-    assert_eq!(first[3], 0, "a colour should end with a zero byte");
-    [first[0], first[1], first[2]]
+    let each = colours.chunks(4).map(|colour| {
+        assert_eq!(colour[3], 0, "a colour should end with a zero byte");
+        [colour[0], colour[1], colour[2]]
+    });
+    each.collect()
 }
 
 /// Builds a message from its device ID, number, and payload.

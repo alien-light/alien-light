@@ -1,0 +1,556 @@
+//! `alien-light identify`, which lights chosen LEDs so a person can see where they are.
+//!
+//! It checks everything before it changes the device, and leaves the device in the idle colour.
+
+use std::{
+    io::Write,
+    iter,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+use alien_light::{Colour, IDLE, UPDATE_GAP, colour_at};
+use alien_light_openrgb::{Client, Device, Error, ErrorKind, Zone};
+use anyhow::{Context, Result, bail};
+
+use crate::{
+    devices::{NONE_FOUND, PATIENCE, explain},
+    run::{Problem, SETTLED, check, find, no_such_device, stop_flag},
+    untrusted::clean,
+};
+
+/// How many more times to try to leave the device blue while OpenRGB's list keeps changing.
+const TRIES: usize = 3;
+
+/// The LEDs to light, as someone asked for them.
+pub(crate) struct Target {
+    /// The device's name.
+    pub(crate) device: String,
+    /// A piece of the device's location, which tells apart devices that share a name.
+    pub(crate) location: Option<String>,
+    /// The name of one of its zones.
+    pub(crate) zone: String,
+    pub(crate) leds: Leds,
+}
+
+/// The first and last LED, counted from 0 in the zone. The first is never after the last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Leds {
+    first: u32,
+    last: u32,
+}
+
+impl Leds {
+    /// Reads a range, such as `0-7`, or one number.
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let (first, last) = text.split_once('-').unwrap_or((text, text));
+        let (Ok(first), Ok(last)) = (first.parse(), last.parse()) else {
+            return Err("use a range such as 0-7, or one number such as 3".to_owned());
+        };
+        if first > last {
+            return Err(format!(
+                "the range runs backwards, so use {last}-{first} instead"
+            ));
+        }
+        Ok(Self { first, last })
+    }
+}
+
+/// Lights the LEDs until someone stops the program, then leaves the device blue.
+pub(crate) fn run(port: u16, target: &Target, out: impl Write) -> Result<()> {
+    let mut client = Client::connect(port, PATIENCE).map_err(explain)?;
+    let found = client.devices().map_err(explain)?;
+    let device = target.find(&found)?;
+    let colours = target.colours(device)?;
+    let stop = stop_flag()?;
+    light(&mut client, target, device, &colours, &stop, out)
+}
+
+impl Target {
+    /// Finds the one device that's meant.
+    fn find<'a>(&self, found: &'a [Device]) -> Result<&'a Device> {
+        if found.is_empty() {
+            bail!(NONE_FOUND);
+        }
+        let named = find(found, &self.device);
+        if named.is_empty() {
+            bail!(no_such_device(found, &self.device));
+        }
+        let mut fitting = named.clone();
+        if let Some(piece) = &self.location {
+            // Go by what `alien-light devices` shows. A whole location comes first, because it can
+            // also be a piece of another, as `/dev/hidraw1` is of `/dev/hidraw10`.
+            fitting.retain(|device| clean(&device.location) == *piece);
+            if fitting.is_empty() {
+                fitting.clone_from(&named);
+                fitting.retain(|device| clean(&device.location).contains(piece));
+            }
+        }
+        if let [device] = fitting[..] {
+            return Ok(device);
+        }
+        let name = clean(&self.device);
+        let count = fitting.len();
+        let locations = named.iter().map(|device| clean(&device.location));
+        let locations = locations.collect::<Vec<_>>().join("\n  ");
+        match self.location.as_deref().map(clean) {
+            None => bail!(
+                "{count} devices are named {name}, so nothing has changed. Choose one with \
+                 --location and a piece of its location. They're at:\n  {locations}"
+            ),
+            Some(piece) if fitting.is_empty() => bail!(
+                "No device named {name} has {piece} in its location, so nothing has changed. Use \
+                 a piece of a location that's listed:\n  {locations}"
+            ),
+            Some(piece) => bail!(
+                "{count} devices named {name} have {piece} in their location, so nothing has \
+                 changed. Use a piece that only one of these has:\n  {locations}"
+            ),
+        }
+    }
+
+    /// Finds the device in a newer list, or `None` if it can't be told for sure, or can't be
+    /// changed now.
+    ///
+    /// It's the one with the same name and location. One that moved counts only if the name alone
+    /// was enough to choose it, and still is. Otherwise, it could be one that was ruled out.
+    fn find_again<'a>(&self, found: &'a [Device], shown: &Device) -> Option<&'a Device> {
+        let named = find(found, &self.device);
+        let mut same = named.clone();
+        same.retain(|device| device.location == shown.location);
+        let device = match (&same[..], &named[..]) {
+            ([device], _) => device,
+            ([], [device]) if self.location.is_none() => device,
+            _ => return None,
+        };
+        check(device).ok()
+    }
+
+    /// Works out a colour for each of the device's LEDs, in order: from blue to red for the ones
+    /// to light, and dark for the rest.
+    fn colours(&self, device: &Device) -> Result<Vec<[u8; 3]>> {
+        let name = clean(&device.name);
+        match check(device) {
+            Ok(_) => {}
+            Err(Problem::NoLeds) => bail!(
+                "{name} has no LEDs, so nothing has changed. Set how many it has in OpenRGB, or \
+                 choose another device."
+            ),
+            Err(_) => bail!(
+                "{name} has no mode that Alien Light can set each LED's colour in, so nothing has \
+                 changed. Choose another device."
+            ),
+        }
+        let zones = &device.zones;
+        let mut matching = zones.iter().enumerate();
+        let mut matching = iter::from_fn(|| matching.find(|(_, zone)| zone.name == self.zone));
+        let zone_name = clean(&self.zone);
+        let Some((place, zone)) = matching.next() else {
+            bail!(
+                "{name} has no zone named {zone_name}, so nothing has changed. Use a name exactly \
+                 as it's listed. {}",
+                list_zones(zones)
+            );
+        };
+        if matching.next().is_some() {
+            bail!(
+                "{name} has more than one zone named {zone_name}, so nothing has changed. Choose a \
+                 zone with a name of its own. {}",
+                list_zones(zones)
+            );
+        }
+        let Some(end) = zone.led_count.checked_sub(1) else {
+            bail!(
+                "{zone_name} has no LEDs, so nothing has changed. Set how many it has in OpenRGB, \
+                 or choose another zone. {}",
+                list_zones(zones)
+            );
+        };
+        if self.leds.last > end {
+            let (unit, fix) = if end == 0 {
+                ("LED", "--leds 0".to_owned())
+            } else {
+                ("LEDs", format!("--leds with numbers from 0 to {end}"))
+            };
+            bail!(
+                "{zone_name} has {} {unit}, so nothing has changed. Use {fix}.",
+                zone.led_count
+            );
+        }
+        // OpenRGB puts the zones' LEDs one after another, but counts only one LED of a zone whose
+        // size is for effects alone. So where a zone starts is known only if the counts add up.
+        let count = |zones: &[Zone]| -> u64 { zones.iter().map(|z| u64::from(z.led_count)).sum() };
+        let total = count(zones);
+        if total != u64::from(device.led_count) {
+            bail!(
+                "OpenRGB gives {name} {} LEDs, but its zones add up to {total}. So Alien Light \
+                 can't tell which ones are in {zone_name}, and nothing has changed. Check the size \
+                 of each zone in OpenRGB, or choose another device.",
+                device.led_count
+            );
+        }
+        let before = count(zones.get(..place).unwrap_or_default());
+        let first = usize::try_from(before.saturating_add(self.leds.first.into()))?;
+        // The number of steps from the first to the last, which is 0 for a single LED.
+        let steps = u16::try_from(self.leds.last.saturating_sub(self.leds.first))?;
+        let mut colours = vec![[0; 3]; device.led_count.into()];
+        for (colour, step) in colours.iter_mut().skip(first).zip(0..=steps) {
+            *colour = channels(colour_at(f32::from(step) / f32::from(steps.max(1))));
+        }
+        Ok(colours)
+    }
+}
+
+fn list_zones(zones: &[Zone]) -> String {
+    if zones.is_empty() {
+        return "OpenRGB gives it no zones, so choose another device.".to_owned();
+    }
+    let zones = zones.iter().map(|zone| clean(&zone.name));
+    format!(
+        "Its zones are:\n  {}",
+        zones.collect::<Vec<_>>().join("\n  ")
+    )
+}
+
+fn channels(colour: Colour) -> [u8; 3] {
+    [colour.red, colour.green, colour.blue]
+}
+
+/// Sends the colours once, and waits for `stop`. Once the device may have changed, it's left blue
+/// however this ends.
+fn light(
+    client: &mut Client,
+    target: &Target,
+    device: &Device,
+    colours: &[[u8; 3]],
+    stop: &AtomicBool,
+    mut out: impl Write,
+) -> Result<()> {
+    let name = clean(&device.name);
+    let chosen = client.choose_led_mode(device);
+    if let Err(error) = &chosen {
+        // A mode that was sent and not answered may still have reached the device.
+        let refused = matches!(error.kind(), ErrorKind::Refused | ErrorKind::DeviceGone);
+        if refused || client.last_change().is_none() {
+            return chosen.with_context(|| {
+                format!(
+                    "{name} couldn't be changed, so nothing has changed. Check that OpenRGB is \
+                     running and lists it, then try again."
+                )
+            });
+        }
+    }
+    let ended = chosen
+        .and_then(|()| client.set_led_colours(device, colours))
+        .and_then(|()| {
+            let Leds { first, last } = target.leds;
+            let which = if first == last {
+                format!("LED {first} of {} on {name} is blue", clean(&target.zone))
+            } else {
+                format!(
+                    "LEDs {first} to {last} of {} on {name} run from blue to red",
+                    clean(&target.zone)
+                )
+            };
+            // The LEDs stay lit if nothing is reading this.
+            let _ = writeln!(out, "{which}. Press Ctrl+C to stop.");
+            wait(client, stop)
+        });
+    leave_blue(client, target, device)?;
+    ended.with_context(|| {
+        format!("The LEDs couldn't stay lit, so {name} is blue again. Try this again.")
+    })
+}
+
+/// Waits until someone stops the program. A changed list doesn't end it, because nothing more is
+/// sent until then.
+fn wait(client: &mut Client, stop: &AtomicBool) -> Result<(), Error> {
+    while !stop.load(Ordering::SeqCst) {
+        match client.wait(UPDATE_GAP) {
+            Err(error) if error.kind() == ErrorKind::ListChanged => {}
+            waited => waited?,
+        }
+    }
+    Ok(())
+}
+
+/// Sets the whole device to the idle colour, and finds it again first if OpenRGB's list changed.
+fn leave_blue(client: &mut Client, target: &Target, shown: &Device) -> Result<()> {
+    let sent = client.set_colour(shown, channels(IDLE));
+    let mut left = sent.map_err(anyhow::Error::new);
+    for _ in 0..TRIES {
+        let error = left.as_ref().err().and_then(|each| each.downcast_ref());
+        let kind = error.map(Error::kind);
+        if !matches!(kind, Some(ErrorKind::ListChanged | ErrorKind::DeviceGone)) {
+            break;
+        }
+        left = find_and_leave_blue(client, target, shown);
+    }
+    left.with_context(|| {
+        format!(
+            "{} couldn't be left blue. Check that OpenRGB is running and lists it, then set its \
+             colour there.",
+            clean(&shown.name)
+        )
+    })
+}
+
+fn find_and_leave_blue(client: &mut Client, target: &Target, shown: &Device) -> Result<()> {
+    // This takes the news that has already come, so the longer wait tells whether there's more.
+    // Any other failure comes up again there.
+    let _ = client.wait(Duration::ZERO);
+    client.wait(SETTLED)?;
+    let found = client.devices()?;
+    let device = target.find_again(&found, shown).context(
+        "OpenRGB no longer lists it in the same place, or no longer lets its LEDs be set",
+    )?;
+    client.choose_led_mode(device)?;
+    client.set_colour(device, channels(IDLE))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        thread,
+        time::Duration,
+    };
+
+    use alien_light_openrgb::Client;
+    use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
+
+    use super::{Leds, Target, light};
+
+    // From DESIGN.md, and halfway between each two of them.
+    const IDLE: [u8; 3] = [0x2a, 0x5c, 0xff];
+    const TO_BUSY: [u8; 3] = [0x65, 0x3e, 0xff];
+    const BUSY: [u8; 3] = [0xa0, 0x20, 0xff];
+    const TO_FULL: [u8; 3] = [0xd0, 0x20, 0x9d];
+    const FULL: [u8; 3] = [0xff, 0x1f, 0x3a];
+    const DARK: [u8; 3] = [0; 3];
+
+    const FIRST: &str = "I2C: /dev/i2c-1, address 0x19";
+    const SECOND: &str = "I2C: /dev/i2c-1, address 0x1a";
+
+    /// Devices like the sample hub, with these IDs, names, and locations.
+    fn list(devices: &[(u32, &str, &str)]) -> Vec<Device> {
+        let device = |&(id, name, location): &(u32, &str, &str)| Device {
+            id,
+            name: name.to_owned(),
+            location: location.to_owned(),
+            ..sample_devices().remove(0)
+        };
+        devices.iter().map(device).collect()
+    }
+
+    fn target(device: &str, location: Option<&str>, zone: &str, leds: &str) -> Target {
+        Target {
+            device: device.to_owned(),
+            location: location.map(str::to_owned),
+            zone: zone.to_owned(),
+            leds: Leds::parse(leds).unwrap(),
+        }
+    }
+
+    /// Lights the LEDs, makes `event` happen, and stops. Returns the changes, and what's wrong.
+    fn play(
+        known: Vec<Device>,
+        fault: Fault,
+        target: &Target,
+        event: fn(&FakeServer),
+    ) -> (Vec<Change>, String) {
+        let server = FakeServer::start(known, fault);
+        let mut client = Client::connect(server.port(), Duration::from_secs(10)).unwrap();
+        let stop = AtomicBool::new(false);
+        let ended = thread::scope(|scope| {
+            let lighting = scope.spawn(|| {
+                let found = client.devices().unwrap();
+                let device = target.find(&found).unwrap();
+                let colours = target.colours(device).unwrap();
+                light(&mut client, target, device, &colours, &stop, Vec::new())
+            });
+            while server.changes().len() < 2 && !lighting.is_finished() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            event(&server);
+            // Long enough for the news to arrive, and for anything sent by mistake.
+            thread::sleep(Duration::from_millis(500));
+            stop.store(true, Ordering::SeqCst);
+            lighting.join().unwrap()
+        });
+        drop(client);
+        let error = ended.err().map(|error| format!("{error:#}"));
+        (server.changes(), error.unwrap_or_default())
+    }
+
+    /// Each change's device, and its one colour or `None` for the mode.
+    fn sent(changes: &[Change]) -> Vec<(u32, Option<[u8; 3]>)> {
+        let sent = changes.iter().map(|each| (each.device, each.colour()));
+        sent.collect()
+    }
+
+    #[test]
+    fn only_the_leds_asked_for_are_lit_from_blue_to_red() {
+        let ring = [IDLE, TO_BUSY, BUSY, TO_FULL, FULL];
+        // The inner ring has the first 8 of the 20 LEDs, and the outer ring the rest.
+        for (zone, leds, first, lit) in [
+            ("Inner ring", "0-4", 0, &ring[..]),
+            ("Outer ring", "7-11", 15, &ring),
+            ("Outer ring", "3", 11, &[IDLE]),
+            ("Inner ring", "6-7", 6, &[IDLE, FULL]),
+        ] {
+            let known = list(&[(1, "Other", FIRST), (7, "Hub", FIRST), (9, "Last", FIRST)]);
+            let target = target("Hub", None, zone, leds);
+            let (changes, error) = play(known, Fault::None, &target, |_| {});
+            assert_eq!(error, "");
+            let mut expected = vec![DARK; 20];
+            expected[first..first + lit.len()].copy_from_slice(lit);
+            let [mode, colours, blue] = changes.as_slice() else {
+                panic!("{changes:?}");
+            };
+            assert_eq!([mode.device, colours.device, blue.device], [7; 3]);
+            assert_eq!(mode.colours, None);
+            assert_eq!(colours.colours, Some(expected), "{zone} {leds}");
+            assert_eq!(blue.colours, Some(vec![IDLE; 20]));
+            assert!(colours.at - mode.at >= Duration::from_millis(200));
+        }
+    }
+
+    #[test]
+    fn a_piece_of_the_location_picks_one_of_two_devices_with_one_name() {
+        let hidraw = ["HID: /dev/hidraw1", "HID: /dev/hidraw10"];
+        for (locations, piece, expected) in [
+            ([FIRST, SECOND], "address 0x19", 1),
+            ([FIRST, SECOND], "0x1a", 2),
+            // A whole location counts, though it's also a piece of the other one.
+            (hidraw, hidraw[0], 1),
+            (hidraw, "hidraw10", 2),
+        ] {
+            let known = list(&[(1, "RAM", locations[0]), (2, "RAM", locations[1])]);
+            let target = target("RAM", Some(piece), "Inner ring", "0");
+            let (changes, error) = play(known, Fault::None, &target, |_| {});
+            assert_eq!((changes.len(), error.as_str()), (3, ""));
+            assert!(changes.iter().all(|change| change.device == expected));
+        }
+    }
+
+    #[test]
+    fn a_changed_list_is_read_again_before_the_device_is_left_blue() {
+        // The IDs swap, so the old one is now the other device's.
+        let swap: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(2, "RAM", FIRST), (1, "RAM", SECOND)]));
+        };
+        let both = [(1, "RAM", FIRST), (2, "RAM", SECOND)];
+        // It had no namesake when it was lit.
+        let alone = [(1, "RAM", FIRST)];
+        // It's the only one with its name, and moves.
+        let moves: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(1, "Other", FIRST), (2, "RAM", SECOND)]));
+        };
+        for (known, piece, event) in [
+            (&both[..], Some("0x19"), swap),
+            (&alone, None, swap),
+            (&alone, None, moves),
+        ] {
+            let target = target("RAM", piece, "Inner ring", "0-7");
+            let (changes, error) = play(list(known), Fault::None, &target, event);
+            assert_eq!(error, "");
+            assert!(changes[..2].iter().all(|change| change.device == 1));
+            assert_eq!(sent(&changes[2..]), [(2, None), (2, Some(IDLE))]);
+        }
+    }
+
+    #[test]
+    fn a_device_that_cannot_be_left_blue_is_reported() {
+        let left = "RAM couldn't be left blue. Check that OpenRGB is running and lists it, then \
+                    set its colour there.: ";
+        let gone: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(1, "RAM", SECOND), (3, "Other", FIRST)]));
+        };
+        let known = [(1, "RAM", FIRST), (2, "RAM", SECOND)];
+        for (event, why) in [
+            (gone, "OpenRGB no longer lists it"),
+            (FakeServer::go_away, "the connection to OpenRGB closed"),
+        ] {
+            let target = target("RAM", Some("0x19"), "Inner ring", "0-7");
+            let (changes, error) = play(list(&known), Fault::None, &target, event);
+            assert!(error.starts_with(&format!("{left}{why}")), "{error}");
+            assert_eq!(changes.len(), 2, "{changes:?}");
+        }
+    }
+
+    #[test]
+    fn a_device_that_may_not_be_the_lit_one_is_left_alone() {
+        let hidraw = ["HID: /dev/hidraw1", "HID: /dev/hidraw10"];
+        let mice = [(1, "Mouse", hidraw[0]), (2, "Mouse", hidraw[1])];
+        let rams = [(1, "RAM", FIRST), (2, "RAM", SECOND)];
+        // The lit one's whole location is a piece of the other's.
+        let second_mouse_stays: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(2, "Mouse", "HID: /dev/hidraw10")]));
+        };
+        // The other one, or the lit one, now fits the piece that was asked for.
+        let one_ram_moves: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(2, "RAM", "I2C: /dev/i2c-2, address 0x19")]));
+        };
+        // Either could be the one that had the name to itself.
+        let two_rams_elsewhere: fn(&FakeServer) = |server| {
+            server.set_devices(list(&[(1, "RAM", SECOND), (2, "RAM", "")]));
+        };
+        for (known, piece, event) in [
+            (&mice[..], Some(hidraw[0]), second_mouse_stays),
+            (&rams, Some("0x19"), one_ram_moves),
+            (&rams[..1], None, two_rams_elsewhere),
+        ] {
+            let target = target(known[0].1, piece, "Inner ring", "0-7");
+            let (changes, error) = play(list(known), Fault::None, &target, event);
+            assert_eq!(changes.len(), 2, "{changes:?}");
+            assert!(error.contains("couldn't be left blue"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_refused_change_is_reported_and_nothing_stays_lit() {
+        let refused = |kind| Fault::Refused {
+            device: 1,
+            kind,
+            status: 5,
+        };
+        let hub = || list(&[(1, "Hub", FIRST)]);
+        let target = target("Hub", None, "Inner ring", "0-7");
+        let (changes, error) = play(hub(), refused(1100), &target, |_| {});
+        assert!(error.starts_with("Hub couldn't be changed, so nothing has changed"));
+        assert_eq!(sent(&changes), [(1, None)]);
+
+        // The colours are refused, and then the server takes the blue.
+        let (changes, error) = play(hub(), refused(1050), &target, |server| {
+            server.set_fault(Fault::None);
+        });
+        assert!(error.starts_with("The LEDs couldn't stay lit, so Hub is blue again"));
+        assert_eq!(sent(&changes[2..]), [(1, Some(IDLE))]);
+    }
+
+    #[test]
+    fn a_range_is_one_number_or_two_in_order() {
+        let leds = |first, last| Ok(Leds { first, last });
+        assert_eq!(Leds::parse("0-7"), leds(0, 7));
+        assert_eq!(Leds::parse("3"), leds(3, 3));
+        assert_eq!(Leds::parse("3-3"), leds(3, 3));
+        for wrong in [
+            "",
+            "-",
+            "0-",
+            "-7",
+            "0-7-9",
+            "a",
+            "0..7",
+            "1,2",
+            "4294967296",
+        ] {
+            let error = Leds::parse(wrong).unwrap_err();
+            assert!(error.starts_with("use a range such as 0-7"), "{wrong}");
+        }
+        let error = Leds::parse("7-0").unwrap_err();
+        assert_eq!(error, "the range runs backwards, so use 0-7 instead");
+    }
+}

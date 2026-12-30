@@ -31,7 +31,7 @@ use crate::{
 /// which makes one last try sooner when the program stops.
 const RETRY: Duration = Duration::from_secs(5);
 /// How long OpenRGB's list has to stay the same before it's read. A rescan changes it many times.
-const SETTLED: Duration = Duration::from_secs(1);
+pub(crate) const SETTLED: Duration = Duration::from_secs(1);
 /// How long to wait to connect again, and for each reply until the list is read. It's shorter than
 /// [`PATIENCE`] so that Ctrl+C still works soon. After a try that times out, the next ones use
 /// [`PATIENCE`] for each reply until one works, so a slow OpenRGB still recovers. Ctrl+C ends
@@ -51,12 +51,7 @@ pub(crate) fn run(port: u16, names: &[&String], mut out: impl Write) -> Result<i
     let found = client.devices().map_err(explain)?;
     let chosen = choose(&found, names)?;
     let mut meter = Meter::start()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopping = Arc::clone(&stop);
-    // On Linux, this also covers closing the terminal, and being asked to end. On Windows, it
-    // covers Ctrl+C and Ctrl+Break. Closing the window there can end the program first.
-    ctrlc::set_handler(move || stopping.store(true, Ordering::SeqCst))
-        .context("Ctrl+C can't be handled, so nothing has changed. Start this again.")?;
+    let stop = stop_flag()?;
 
     let mut run = Run::new(client, &chosen, Terminal(Instant::now()), stop);
     let ended = run.until_stopped(iter::repeat_with(|| meter.read()));
@@ -67,9 +62,20 @@ pub(crate) fn run(port: u16, names: &[&String], mut out: impl Write) -> Result<i
     Ok(printed)
 }
 
+/// Returns a flag that's set when someone stops the program. It can be made only once.
+pub(crate) fn stop_flag() -> Result<Arc<AtomicBool>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stop);
+    // On Linux, this also covers closing the terminal, and being asked to end. On Windows, it
+    // covers Ctrl+C and Ctrl+Break. Closing the window there can end the program first.
+    ctrlc::set_handler(move || stopping.store(true, Ordering::SeqCst))
+        .context("Ctrl+C can't be handled, so nothing has changed. Start this again.")?;
+    Ok(stop)
+}
+
 /// Why a named device can't follow the load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Problem {
+pub(crate) enum Problem {
     Missing,
     NoLeds,
     NoMode,
@@ -77,7 +83,7 @@ enum Problem {
 }
 
 /// Checks that a device can be used.
-fn check(device: &Device) -> Result<&Device, Problem> {
+pub(crate) fn check(device: &Device) -> Result<&Device, Problem> {
     if device.led_count == 0 {
         Err(Problem::NoLeds)
     } else if device.takes_led_colours {
@@ -88,8 +94,26 @@ fn check(device: &Device) -> Result<&Device, Problem> {
 }
 
 /// Finds every device with this name, in the order OpenRGB lists them.
-fn find<'a>(found: &'a [Device], name: &str) -> Vec<&'a Device> {
+pub(crate) fn find<'a>(found: &'a [Device], name: &str) -> Vec<&'a Device> {
     found.iter().filter(|each| each.name == name).collect()
+}
+
+/// Lists the names of the devices found, for the end of an error.
+fn list_names(found: &[Device]) -> String {
+    let names = found.iter().map(|device| clean(&device.name));
+    format!(
+        "OpenRGB has found:\n  {}",
+        names.collect::<Vec<_>>().join("\n  ")
+    )
+}
+
+/// What to say when no device has this name.
+pub(crate) fn no_such_device(found: &[Device], name: &str) -> String {
+    format!(
+        "No device is named {}, so nothing has changed. Use a name exactly as it's listed. {}",
+        clean(name),
+        list_names(found)
+    )
 }
 
 /// Finds every device with each name, and checks that they can all be used.
@@ -97,17 +121,10 @@ fn choose(found: &[Device], names: &[&String]) -> Result<Vec<Device>> {
     if found.is_empty() {
         bail!(NONE_FOUND);
     }
-    let list = || {
-        let names = found.iter().map(|device| clean(&device.name));
-        format!(
-            "OpenRGB has found:\n  {}",
-            names.collect::<Vec<_>>().join("\n  ")
-        )
-    };
     if names.is_empty() {
         bail!(
             "No device is named, so nothing has changed. Name each one to change with --device. {}",
-            list()
+            list_names(found)
         );
     }
     let mut chosen: Vec<Device> = Vec::new();
@@ -116,13 +133,11 @@ fn choose(found: &[Device], names: &[&String]) -> Result<Vec<Device>> {
             continue;
         }
         let matching = find(found, name);
+        if matching.is_empty() {
+            bail!(no_such_device(found, name));
+        }
         let name = clean(name);
         let (which, it) = match matching.len() {
-            0 => bail!(
-                "No device is named {name}, so nothing has changed. Use a name exactly as it's \
-                 listed. {}",
-                list()
-            ),
             1 => (name, "it"),
             count => (
                 format!("One of the {count} devices named {name}"),
@@ -585,7 +600,7 @@ mod tests {
 
     use alien_light::{Load, UPDATE_GAP};
     use alien_light_openrgb::{Client, Error, ErrorKind};
-    use alien_light_openrgb_fake::{Device, FakeServer, Fault, message, sample_devices};
+    use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, message, sample_devices};
 
     use super::{Outside, PATIENCE, QUICK, Run, choose};
 
@@ -621,7 +636,7 @@ mod tests {
             let (now, known) = (self.milliseconds(), self.sent.len());
             let new = self.server.changes().into_iter().skip(known);
             self.sent
-                .extend(new.map(|change| (now, change.device, change.colour)));
+                .extend(new.map(|change| (now, change.device, change.colour())));
         }
 
         /// Makes the events that are due happen, and returns how long their news takes to arrive.
@@ -756,7 +771,7 @@ mod tests {
         let (_, stage, counts) = play(&[0.0, 27.5, 27.5, 27.5, 27.5], Fault::None, &[]);
         let mut changes = stage.server.changes();
         changes.retain(|change| change.device == 1);
-        let colours: Vec<_> = changes.iter().filter_map(|change| change.colour).collect();
+        let colours: Vec<_> = changes.iter().filter_map(Change::colour).collect();
         let idle = [0x2a, 0x5c, 0xff];
         let fade = [[0x42, 0x50, 0xff], [0x59, 0x44, 0xff], [0x65, 0x3e, 0xff]];
         assert_eq!(colours, [&[idle][..], &fade, &[idle]].concat());

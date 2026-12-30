@@ -107,7 +107,7 @@ fn a_dry_run_cannot_name_a_device() {
 /// Sends a signal, and returns what the program did about it. This uses the `kill` program, because
 /// the standard library can't send these signals yet.
 #[cfg(unix)]
-fn stop(child: Child, signal: &str) -> Output {
+pub(crate) fn stop(child: Child, signal: &str) -> Output {
     let mut kill = Command::new("kill");
     let sent = kill.args(["-s", signal, &child.id().to_string()]).status();
     assert!(sent.unwrap().success());
@@ -129,8 +129,8 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_devices_blue() {
         let output = stop(child, signal);
 
         let changes = server.changes();
-        assert_eq!(changes[0].colour, None);
-        assert_eq!(changes.last().unwrap().colour, IDLE);
+        assert_eq!(changes[0].colour(), None);
+        assert_eq!(changes.last().unwrap().colour(), IDLE);
         // Every change after the choice of a mode is a colour. This PC's load decides how many.
         let expected = format!("Fan Hub: {} colour updates\n", changes.len() - 1);
         assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);

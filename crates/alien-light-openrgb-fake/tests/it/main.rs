@@ -3,9 +3,10 @@
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, TcpStream},
+    time::Instant,
 };
 
-use alien_light_openrgb_fake::{FakeServer, Fault, message, sample_devices};
+use alien_light_openrgb_fake::{Change, FakeServer, Fault, message, sample_devices};
 
 /// Sends one message to the fake server, and returns everything it sends back.
 fn exchange(kind: u32, payload: &[u8]) -> Vec<u8> {
@@ -67,22 +68,30 @@ fn colours_that_openrgb_would_misread_fail_the_test() {
         [head, colours.concat()].concat()
     };
     let red = [255, 0, 0, 0];
-    let mut mixed = [red; 20];
-    mixed[19] = [0, 255, 0, 0];
+    // Only the last LED's colour is wrong.
+    let mut stray = [red; 20];
+    stray[19] = [255, 0, 0, 1];
     for (payload, reason) in [
         (Vec::new(), "a size, a count"),
         (colours(82, 20, &[red; 20]), "the size should be"),
         (colours(82, 19, &[red; 19]), "each LED should get"),
         (colours(82, 20, &[red; 19]), "each colour has 4 bytes"),
-        (colours(86, 20, &mixed), "the same colour"),
-        (
-            colours(86, 20, &[[255, 0, 0, 1]; 20]),
-            "end with a zero byte",
-        ),
+        (colours(86, 20, &stray), "end with a zero byte"),
     ] {
         check_rejected(1050, &payload, reason);
     }
     check_rejected(1100, &[0], "the choice of a mode has no data");
+}
+
+#[test]
+#[should_panic(expected = "every LED should get the same colour")]
+fn mixed_colours_are_not_one_colour() {
+    let change = Change {
+        device: 7,
+        colours: Some(vec![[255, 0, 0], [255, 0, 0], [0, 255, 0]]),
+        at: Instant::now(),
+    };
+    let _ = change.colour();
 }
 
 #[test]
