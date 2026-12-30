@@ -47,7 +47,7 @@ alien-light run --layout pc-layout.toml --simulate-load rise
 10. `alien-light run` with `--simulate-load` follows a simulated load instead of this PC's, so you can try the lights without making the PC work. It still changes the devices, unless you add `--dry-run`. Give it one of these:
     - A whole number from 0 to 100 holds that load.
     - `rise` climbs from 0 to 100 over 30 seconds, holds for 10, falls over 30, and holds for 10.
-    - `jump` is a quick rise and fall: 0 for 3 seconds, up to 100 over 3, 100 for 3, and down over 3.
+    - `jump` goes from 0 to 100 after a second, then changes over every 8 seconds.
     - `blips` is an idle PC with small bumps.
 
 Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and lists any it couldn't. Then it lists how many colour updates each device got. A device doesn't go back to the effect it had before.
