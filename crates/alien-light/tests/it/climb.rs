@@ -1,16 +1,26 @@
-//! What `alien-light run --layout` prints, and that it never connects to OpenRGB.
+//! What `alien-light run --layout` prints, what it does to the devices, and that a dry run never
+//! connects to OpenRGB.
 
 use std::{
+    ffi::OsStr,
     io::{BufRead, BufReader},
     path::Path,
     process::{Command, Stdio},
 };
+#[cfg(unix)]
+use std::{thread, time::Duration};
 
+#[cfg(unix)]
+use alien_light_openrgb_fake::Change;
 use alien_light_openrgb_fake::{FakeServer, Fault, sample_devices};
+
+#[cfg(unix)]
+use crate::run::stop;
 
 use crate::{
     alien_light,
     check::{check_file, error, in_file, layout, part, point, with_openrgb_closed},
+    identify::list,
 };
 
 /// The command `alien-light run --layout`. It always names the fake server's port, so a mistake
@@ -53,12 +63,11 @@ fn a_dry_run_with_a_layout_starts_with_every_part_and_never_connects() {
 }
 
 #[test]
-fn a_layout_works_only_with_a_dry_run_and_without_a_device() {
+fn a_layout_cannot_go_with_a_device() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let file = Path::new("unread.toml");
     for (extra, reason) in [
-        (&[][..], "only the dry run works with a layout so far"),
-        (&["--device", "Fan Hub"], "cannot be used with"),
+        (&["--device", "Fan Hub"][..], "cannot be used with"),
         (&["--device", "Fan Hub", "--dry-run"], "cannot be used with"),
     ] {
         let output = run(&server, file, extra).output().unwrap();
@@ -97,4 +106,70 @@ fn a_mistake_stops_a_dry_run_and_reads_as_it_does_in_a_check() {
         });
     }
     assert_eq!(server.connections(), 0);
+}
+
+#[test]
+fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() {
+    let known = list("Hub @ USB 1: Ring 8 = 8\n RAM @ a: Stick 4 = 4\n RAM @ b: Stick 4 = 4");
+    let server = FakeServer::start(known, Fault::None);
+    let good = point("good", "Hub", "Ring", "[0, 3]");
+    let mistakes = [
+        layout(&[good.clone(), point("b", "Hub", "Ring", "[4, 8]")]),
+        layout(&[good.clone(), point("b", "RAM", "Stick", "[0, 3]")]),
+        layout(&[
+            good.clone(),
+            point("b", "Lamp", "Ring", "[0, 3]"),
+            good.clone(),
+        ]),
+        layout(&[good.clone(), part("b", "Hub", "Ring", "")]),
+    ];
+    for contents in mistakes {
+        in_file("climb-real-mistakes", contents, |file| {
+            let found = error(run(&server, file, &[]).output().unwrap());
+            assert_eq!(found, error(check_file(server.port(), file)));
+        });
+    }
+    let nothing = "size = [1, 1, 1]\npart = []";
+    in_file("climb-no-parts", nothing, |file| {
+        let found = error(run(&server, file, &[]).output().unwrap());
+        assert!(found.starts_with("The layout has no parts, so nothing has changed."));
+    });
+    assert!(server.changes().is_empty());
+
+    let empty = FakeServer::start(Vec::new(), Fault::None);
+    in_file("climb-no-devices", layout(&[good]), |file| {
+        let start = |port: u16, devices: [&OsStr; 2]| {
+            let mut command = alien_light();
+            command.args(["run", "--port", &port.to_string()]);
+            error(command.args(devices).output().unwrap())
+        };
+        let same = |port| {
+            let by_name = start(port, ["--device".as_ref(), "Hub".as_ref()]);
+            assert_eq!(start(port, ["--layout".as_ref(), file.as_ref()]), by_name);
+        };
+        same(empty.port());
+        with_openrgb_closed(same);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_layout_changes_its_devices_until_ctrl_c_leaves_them_blue() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let line = "leds = [0, 7]\nline = { from = [1, 1, 9], to = [1, 1, 1] }";
+    let file = layout(&[part("ring", "Fan Hub", "Inner ring", line)]);
+    let output = in_file("climb-real", file, |file| {
+        let mut command = run(&server, file, &[]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = command.spawn().unwrap();
+        while server.changes().len() < 2 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop(child, "INT")
+    });
+    let changes = server.changes();
+    let blue = changes[changes.len() - 2..].iter().map(Change::colour);
+    assert_eq!(blue.collect::<Vec<_>>(), [Some([0x2a, 0x5c, 0xff]); 2]);
+    let expected = format!("Fan Hub: {} colour updates\n", changes.len() - 1);
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
 }

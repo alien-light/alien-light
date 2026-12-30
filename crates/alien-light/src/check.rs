@@ -26,6 +26,11 @@ pub(crate) fn alone(path: &Path) -> Result<Vec<Part>> {
     without_mistakes(layout::read(path)?, None, None)
 }
 
+/// Compares a layout with the devices in `found`, and returns its parts. A mistake is an error.
+pub(crate) fn against(layout: Layout, found: &[Device]) -> Result<Vec<Part>> {
+    without_mistakes(layout, Some(found), None)
+}
+
 /// Returns the parts if there are no mistakes in the file, between its parts, or against the
 /// devices in `found`. `unchecked` says why there are none, for the error.
 fn without_mistakes(
