@@ -130,7 +130,8 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_devices_blue() {
 
         let changes = server.changes();
         assert_eq!(changes[0].colour(), None);
-        assert_eq!(changes.last().unwrap().colour(), IDLE);
+        let blue = changes[changes.len() - 2..].iter().map(Change::colour);
+        assert_eq!(blue.collect::<Vec<_>>(), [IDLE; 2]);
         // Every change after the choice of a mode is a colour. This PC's load decides how many.
         let expected = format!("Fan Hub: {} colour updates\n", changes.len() - 1);
         assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
