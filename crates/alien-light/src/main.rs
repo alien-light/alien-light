@@ -257,6 +257,8 @@ fn printed(result: io::Result<()>) -> Result<()> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use alien_light::Direction::{MinusX, MinusY, X, Y};
+
     use super::{MANUAL, cli};
 
     /// Clap adds `help` and `--help` itself, so they don't count here.
@@ -302,6 +304,19 @@ mod tests {
             let matches = cli().try_get_matches_from(arguments).unwrap();
             let (_, devices) = matches.subcommand().unwrap();
             assert_eq!(devices.get_one::<u16>("port"), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn each_sweep_is_its_own_direction_after_a_space_or_an_equals_sign() {
+        let directions = [("x", X), ("-x", MinusX), ("y", Y), ("-y", MinusY)];
+        for (given, expected) in directions {
+            for sweep in [format!("--sweep {given}"), format!("--sweep={given}")] {
+                let line = format!("alien-light run --layout pc.toml {sweep}");
+                let matches = cli().try_get_matches_from(line.split(' ')).unwrap();
+                let (_, run) = matches.subcommand().unwrap();
+                assert_eq!(run.get_one("sweep"), Some(&expected), "{sweep}");
+            }
         }
     }
 }

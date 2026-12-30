@@ -80,35 +80,22 @@ fn a_layout_cannot_go_with_a_device() {
 }
 
 #[test]
-fn a_sweep_takes_each_direction_with_a_space_or_an_equals_sign() {
+fn a_dry_run_sweeps_in_the_direction_given() {
     let server = FakeServer::start(sample_devices(), Fault::None);
-    // Only a sweep along a line's own axis tells its ends apart, because they're level.
-    let line = |to| format!("leds = [0, 7]\nline = {{ from = [1, 1, 1], to = {to} }}");
-    let file = layout(&[
-        part("along x", "Hub", "Strip", &line("[40, 1, 1]")),
-        part("along y", "Hub", "Ring", &line("[1, 40, 1]")),
-    ]);
-    for (extra, colours) in [
-        (&[][..], [1, 1]),
-        (&["--sweep", "x"], [2, 1]),
-        (&["--sweep", "-x"], [2, 1]),
-        (&["--sweep=-x"], [2, 1]),
-        (&["--sweep", "y"], [1, 2]),
-        (&["--sweep", "-y"], [1, 2]),
-    ] {
-        let lines: Vec<String> = in_file("climb-sweep", &file, |file| {
-            let mut command = run(&server, file, &[&["--dry-run"], extra].concat());
-            command.stdout(Stdio::piped()).stderr(Stdio::null());
-            let mut child = command.spawn().unwrap();
-            let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-            let lines = lines.take(3).collect::<Result<_, _>>();
-            child.kill().unwrap();
-            child.wait().unwrap();
-            lines.unwrap()
-        });
-        let found = [1, 2].map(|line| lines[line].matches('#').count());
-        assert_eq!(found, colours, "{extra:?}: {lines:?}");
-    }
+    // These are level, so only a sweep along y tells the ends apart.
+    let line = "leds = [0, 7]\nline = { from = [1, 1, 1], to = [1, 40, 1] }";
+    let file = layout(&[part("strip", "Hub", "Strip", line)]);
+    let lines: Vec<String> = in_file("climb-sweep", file, |file| {
+        let mut command = run(&server, file, &["--dry-run", "--sweep", "-y"]);
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let lines = lines.take(2).collect::<Result<_, _>>();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        lines.unwrap()
+    });
+    assert_eq!(lines[1].matches('#').count(), 2, "{lines:?}");
     assert_eq!(server.connections(), 0);
 }
 
