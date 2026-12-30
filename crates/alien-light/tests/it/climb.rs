@@ -170,6 +170,6 @@ fn a_layout_changes_its_devices_until_ctrl_c_leaves_them_blue() {
     let changes = server.changes();
     let blue = changes[changes.len() - 2..].iter().map(Change::colour);
     assert_eq!(blue.collect::<Vec<_>>(), [Some([0x2a, 0x5c, 0xff]); 2]);
-    let expected = format!("Fan Hub: {} colour updates\n", changes.len() - 1);
+    let expected = format!("Colour updates sent:\n  {}  Fan Hub\n", changes.len() - 1);
     assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
 }

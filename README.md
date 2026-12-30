@@ -42,7 +42,7 @@ alien-light run --layout pc-layout.toml
 7. `alien-light run` with `--layout` and `--dry-run` prints the colours as the load climbs from the lowest LEDs to the highest. Below each update, it lists the parts that changed, with the colours of their lowest and highest LEDs.
 8. `alien-light run` with only `--layout` sends those colours to the devices in the layout, and changes no others. An LED on them that's in no part shows the whole load's colour. If the layout has a mistake, it says what `check` would, and changes nothing.
 
-Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and prints a message naming any it couldn't. A device doesn't go back to the effect it had before.
+Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and lists any it couldn't. Then it lists how many colour updates each device got. A device doesn't go back to the effect it had before.
 
 It's been tried on Linux with real devices, but not on Windows. For an AI agent, `alien-light --skill` prints a manual.
 

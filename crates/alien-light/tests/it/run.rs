@@ -133,7 +133,7 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_devices_blue() {
         let blue = changes[changes.len() - 2..].iter().map(Change::colour);
         assert_eq!(blue.collect::<Vec<_>>(), [IDLE; 2]);
         // Every change after the choice of a mode is a colour. This PC's load decides how many.
-        let expected = format!("Fan Hub: {} colour updates\n", changes.len() - 1);
+        let expected = format!("Colour updates sent:\n  {}  Fan Hub\n", changes.len() - 1);
         assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
         for pair in changes.windows(2) {
             assert!(pair[1].at - pair[0].at >= Duration::from_millis(200));
@@ -161,10 +161,10 @@ fn ctrl_c_works_while_openrgb_is_away() {
 
     let errors = String::from_utf8(output.stderr).unwrap();
     assert_eq!(errors.matches("Alien Light lost OpenRGB").count(), 1);
-    let left = "OpenRGB is away, so these devices couldn't be set to blue: Fan Hub.\n";
+    let left = "OpenRGB is away, so these devices couldn't be set to blue:\n  Fan Hub\n";
     assert!(errors.ends_with(left), "{errors}");
     let counts = String::from_utf8(output.stdout).unwrap();
-    let unit = if updates == 1 { "update" } else { "updates" };
-    assert_eq!(counts, format!("Fan Hub: {updates} colour {unit}\n"));
+    let expected = format!("Colour updates sent:\n  {updates}  Fan Hub\n");
+    assert_eq!(counts, expected);
     assert_eq!(server.changes().len(), updates + 1);
 }
