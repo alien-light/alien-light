@@ -36,7 +36,14 @@ pub(crate) const SETTLED: Duration = Duration::from_secs(1);
 /// [`PATIENCE`] so that Ctrl+C still works soon. After a try that times out, the next ones use
 /// [`PATIENCE`] for each reply until one works, so a slow OpenRGB still recovers. Ctrl+C ends
 /// those early.
-const QUICK: Duration = Duration::from_secs(1);
+pub(crate) const QUICK: Duration = Duration::from_secs(1);
+/// How long after a device accepts a colour to send it once more, if no newer one was sent.
+///
+/// OpenRGB answers before it writes to the device, so a write that fails goes unseen. While the
+/// colour changes, the next one puts that right, but the last one has nothing after it. A second is
+/// longer than the gaps in a fade, so only a settled colour is repeated, and soon enough that a
+/// wrong one doesn't show for long.
+const REPEAT_AFTER: Duration = Duration::from_secs(1);
 /// A pause takes about [`UPDATE_GAP`]. If the time of day moved by more than this, the PC was
 /// probably asleep.
 const ASLEEP: Duration = Duration::from_secs(2);
@@ -218,9 +225,15 @@ struct Follower {
     changed: bool,
     /// Why it's left out, once that's been said.
     problem: Option<Problem>,
+    /// When to send the latest colour once more, or `None` if that's been tried or isn't due.
+    repeat_at: Option<Duration>,
+    /// Whether a repeat of the latest colour was sent and failed. That colour then gets no more
+    /// repeats, however often the device is set up again. Only a new colour clears this, because a
+    /// failure for one device sets them all up again, so two could take turns to fail for ever.
+    repeat_failed: bool,
     /// When it can be changed again, after OpenRGB refused a change.
     retry_at: Duration,
-    /// How many colour updates OpenRGB has accepted for it.
+    /// How many colour updates OpenRGB has accepted for it, repeats included.
     updates: u64,
 }
 
@@ -299,6 +312,7 @@ impl<O: Outside> Run<O> {
             let retry_at = group.iter().map(|each| each.retry_at).max();
             let changed = group.iter().any(|each| each.changed);
             let current = group.iter().all(|each| each.current);
+            let repeat_failed = group.iter().any(|each| each.repeat_failed);
             group.resize_with(count, || Follower::new(&name));
             let mut devices = devices.into_iter();
             for (place, follower) in (1_usize..).zip(&mut group) {
@@ -308,6 +322,7 @@ impl<O: Outside> Run<O> {
                 follower.retry_at = retry_at.unwrap_or_default();
                 follower.changed = changed;
                 follower.current = current;
+                follower.repeat_failed = repeat_failed;
                 let device = devices.next().ok_or(Problem::Missing).and_then(check);
                 follower.device = device.ok().cloned();
                 if let Err(problem) = device {
@@ -348,11 +363,12 @@ impl<O: Outside> Run<O> {
         self.colour = colour;
         for follower in &mut self.followers {
             follower.current = false;
+            follower.repeat_failed = false;
         }
     }
 
     /// Does the next thing that's due: connects, reads the list, or changes the devices that don't
-    /// have the latest colour.
+    /// have the latest colour or are due its repeat.
     fn update(&mut self) -> Result<(), Error> {
         let now = self.outside.now();
         let quick = self.outside.quick();
@@ -447,7 +463,7 @@ impl<O: Outside> Run<O> {
         self.recover(paused)
     }
 
-    /// Sends the idle colour once to each device that was changed. If the list has just changed,
+    /// Sends the idle colour twice to each device that was changed. If the list has just changed,
     /// it waits for that to settle, but it doesn't wait for OpenRGB to come back.
     fn leave_idle(&mut self) -> Result<(), Error> {
         self.show(IDLE);
@@ -465,6 +481,8 @@ impl<O: Outside> Run<O> {
             let updated = self.update();
             for each in &mut self.followers {
                 each.changed &= !each.current;
+                // Each device gets its first blue before any gets its second, in `repeat_idle`.
+                each.repeat_at = each.repeat_at.map(|_| Duration::MAX);
             }
             self.recover(updated)?;
             if self.link == Link::Ready || self.outside.now() >= end {
@@ -485,7 +503,31 @@ impl<O: Outside> Run<O> {
             let news = format!("{why} devices couldn't be set to blue: {left}.");
             self.outside.say(&news);
         }
+        if self.link == Link::Ready {
+            self.repeat_idle();
+        }
         Ok(())
+    }
+
+    /// Sends the idle colour once more to each device that has just accepted it. The client keeps
+    /// the two apart, so this doesn't wait for [`REPEAT_AFTER`].
+    ///
+    /// Nobody is told about a failure here, because OpenRGB has already accepted the blue, and it's
+    /// most likely showing.
+    fn repeat_idle(&mut self) {
+        self.client.set_timeout(self.outside.quick(), None);
+        for each in &mut self.followers {
+            if each.repeat_at.is_none() {
+                continue;
+            }
+            each.repeat_at = Some(Duration::ZERO);
+            let set_up_at = &mut self.set_up_at;
+            let sent = each.update(&mut self.client, self.colour, set_up_at, &mut self.outside);
+            // The connection is lost, or the IDs are out of date.
+            if sent.is_err() {
+                return;
+            }
+        }
     }
 
     /// Says how many colour updates each device got.
@@ -540,7 +582,8 @@ impl Follower {
         ));
     }
 
-    /// Gives the device its mode and the colour, if it can be changed and doesn't have them.
+    /// Gives the device its mode and the colour, if it can be changed and doesn't have them, or if
+    /// the colour's repeat is due.
     fn update(
         &mut self,
         client: &mut Client,
@@ -551,12 +594,16 @@ impl Follower {
         let Some(device) = &self.device else {
             return Ok(());
         };
-        if self.current || outside.now() < self.retry_at {
+        let now = outside.now();
+        let repeating = self.current;
+        if repeating && self.repeat_at.is_none_or(|at| now < at) || now < self.retry_at {
             return Ok(());
         }
+        // Cleared before it's sent, so there's never a second repeat, whatever happens to this one.
+        self.repeat_at = None;
+        let before = client.last_change();
         let mut sent = Ok(());
         if !self.ready {
-            let before = client.last_change();
             sent = client.choose_led_mode(device);
             self.ready = sent.is_ok();
             // A mode that was sent and not answered may still have reached the device.
@@ -568,10 +615,15 @@ impl Follower {
         }
         let sent =
             sent.and_then(|()| client.set_colour(device, [colour.red, colour.green, colour.blue]));
+        // A repeat that was never sent, such as when the list had changed, is still owed.
+        self.repeat_failed |= repeating && sent.is_err() && client.last_change() != before;
         match sent {
             Ok(()) => {
                 self.current = true;
                 self.updates = self.updates.saturating_add(1);
+                if !repeating && !self.repeat_failed {
+                    self.repeat_at = Some(outside.now().saturating_add(REPEAT_AFTER));
+                }
                 if self.problem.take().is_some() {
                     let label = &self.label;
                     outside.say(&format!("{label} follows the load again."));
@@ -579,7 +631,10 @@ impl Follower {
             }
             Err(error) if error.kind() == ErrorKind::Refused => {
                 self.retry_at = outside.now().saturating_add(RETRY);
-                self.leave_out(Problem::Refused, outside);
+                // After a refused repeat, it isn't left out, because it has accepted this colour.
+                if !repeating {
+                    self.leave_out(Problem::Refused, outside);
+                }
             }
             Err(error) => return Err(error),
         }
@@ -755,15 +810,196 @@ mod tests {
         pairs.collect()
     }
 
+    /// The colours sent to one device, and when.
+    fn colours_to(stage: &Stage, id: u32) -> Vec<(u64, [u8; 3])> {
+        let sent = stage.sent.iter().filter(|sent| sent.1 == id);
+        sent.filter_map(|sent| Some((sent.0, sent.2?))).collect()
+    }
+
     #[test]
-    fn a_steady_colour_sends_nothing_more() {
-        // The first colour, then nothing for a minute, then idle at the end.
+    fn a_steady_colour_is_sent_once_more_and_then_nothing_is() {
+        // The first colour, its repeat, then nothing for a minute, then idle twice at the end.
         let (ended, stage, counts) = play(&[50.0; 60], Fault::None, &[]);
         assert_eq!(ended, Ok(()));
         assert_eq!(set_ups(&stage.sent[..4]), [(0, 1, BUSY), (0, 2, BUSY)]);
-        assert_eq!(stage.sent[4..], [(60_000, 1, IDLE), (60_000, 2, IDLE)]);
-        assert_eq!(counts, "One: 2 colour updates\nTwo: 2 colour updates\n");
+        assert_eq!(stage.sent[4..6], [(1_000, 1, BUSY), (1_000, 2, BUSY)]);
+        assert_eq!(stage.sent[6..], [1, 2, 1, 2].map(|id| (60_000, id, IDLE)));
+        assert_eq!(counts, "One: 4 colour updates\nTwo: 4 colour updates\n");
         assert!(stage.said.is_empty(), "{:?}", stage.said);
+    }
+
+    #[test]
+    fn a_fade_is_repeated_only_once_it_ends() {
+        let loads = [[0.0; 3].as_slice(), &[95.0; 12]].concat();
+        let (_, stage, _) = play(&loads, Fault::None, &[]);
+        let sent = colours_to(&stage, 1);
+        let repeats = sent.windows(2).filter(|pair| pair[0].1 == pair[1].1);
+        let repeats: Vec<_> = repeats.map(|pair| (pair[0].0, pair[1].0)).collect();
+        let full = sent.iter().find(|sent| Some(sent.1) == FULL).unwrap().0;
+        assert!(sent.len() > 10, "{sent:?}");
+        // Idle settles, then full does, and then the program stops.
+        let expected = [(0, 1_000), (full, full + 1_000), (15_000, 15_000)];
+        assert_eq!(repeats, expected, "{sent:?}");
+    }
+
+    #[test]
+    fn a_refused_repeat_is_not_sent_again_and_holds_the_next_colour_back() {
+        let refused: Event = (500, |stage| stage.server.set_fault(refuse(1050)));
+        let (_, stage, _) = play(&[50.0; 20], Fault::None, &[refused]);
+        let times = |stage: &Stage| {
+            let sent = colours_to(stage, 1).into_iter().map(|sent| sent.0);
+            sent.collect::<Vec<_>>()
+        };
+        assert_eq!(times(&stage), [0, 1_000, 20_000]);
+        // Nobody is told, because the device has accepted this colour already.
+        let mend: Event = (1_200, |stage| stage.server.set_fault(Fault::None));
+        let (_, stage, _) = play(&[50.0; 9], Fault::None, &[refused, mend]);
+        assert!(stage.said.is_empty(), "{:?}", stage.said);
+
+        // The fade starts before 5 seconds have passed since the repeat was refused.
+        let loads = [[50.0].as_slice(), &[95.0; 14]].concat();
+        let (_, stage, _) = play(&loads, Fault::None, &[refused]);
+        assert!(
+            colours_to(&stage, 2)
+                .iter()
+                .any(|sent| (1_001..6_000).contains(&sent.0))
+        );
+        assert_eq!(times(&stage), [0, 1_000, 6_000, 11_000, 15_000]);
+    }
+
+    #[test]
+    fn a_repeat_that_fails_is_not_repeated_after_the_devices_are_set_up_again() {
+        let gone = |stage: &mut Stage| {
+            stage.server.set_fault(Fault::Refused {
+                device: 1,
+                kind: 1050,
+                status: 4,
+            });
+        };
+        let closes = |stage: &mut Stage| stage.server.set_fault(Fault::Raw(1050, Vec::new()));
+        let mend: Event = (1_200, |stage| stage.server.set_fault(Fault::None));
+        let rescan: Event = (20_000, |stage| {
+            stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
+        });
+        for break_it in [gone as fn(&mut Stage), closes] {
+            let events = [(500, break_it), mend, rescan];
+            let (_, stage, _) = play(&[50.0; 30], Fault::None, &events);
+            let times = |id| {
+                let sent = colours_to(&stage, id).into_iter().map(|sent| sent.0);
+                sent.collect::<Vec<_>>()
+            };
+            // One's repeat fails at 1 second, before Two's is sent. So only Two is still owed one.
+            // One gets none after the rescan either, because the colour is still the same.
+            assert_eq!(times(1), [0, 1_000, 5_000, 21_000, 30_000, 30_000]);
+            assert_eq!(times(2), [0, 5_000, 6_000, 21_000, 22_000, 30_000, 30_000]);
+        }
+
+        // A new colour that's reached before the devices are set up again gets its own repeat.
+        let events = [(500, gone as fn(&mut Stage)), mend];
+        let loads = [[50.0].as_slice(), &[95.0; 9]].concat();
+        let (_, stage, _) = play(&loads, Fault::None, &events);
+        let full: Vec<_> = stage.sent.iter().filter(|sent| sent.2 == FULL).collect();
+        let expected = [(5_000, 1), (5_000, 2), (6_000, 1), (6_000, 2)];
+        assert_eq!(full, expected.map(|(at, id)| (at, id, FULL)).each_ref());
+
+        // The list changes just after One's repeat, so Two's isn't sent, and is still owed.
+        let changes = |stage: &mut Stage| {
+            let changed = message(0, 100, &[]);
+            stage.server.set_fault(Fault::Unasked(1050, changed));
+        };
+        let events = [(500, changes as fn(&mut Stage)), mend];
+        let (_, stage, _) = play(&[50.0; 9], Fault::None, &events);
+        let two: Vec<_> = colours_to(&stage, 2).iter().map(|sent| sent.0).collect();
+        assert_eq!(two, [0, 5_000, 6_000, 9_000, 9_000]);
+
+        // The place that failed is now the other device's, so neither gets a repeat.
+        let swap: Event = (1_200, |stage| {
+            stage.server.set_fault(Fault::None);
+            stage.server.set_devices(list(&[(2, "RAM"), (1, "RAM")]));
+        });
+        let events = [(500, gone as fn(&mut Stage)), swap];
+        let (stage, _) = play_to_ram(&PAIR, &[50.0; 10], Fault::None, &events);
+        let set_ups = set_ups(&stage.sent[5..9]);
+        assert_eq!(set_ups, [(5_000, 2, BUSY), (5_000, 1, BUSY)]);
+        assert_eq!(stage.sent[9].0, 10_000, "{:?}", stage.sent);
+    }
+
+    #[test]
+    fn repeats_that_fail_for_each_device_in_turn_come_to_an_end() {
+        // Each set-up works, and the next repeat closes the connection, whichever device it's for.
+        let closes: fn(&mut Stage) = |stage| {
+            stage.server.set_fault(Fault::Raw(1050, Vec::new()));
+        };
+        let mend: fn(&mut Stage) = |stage| stage.server.set_fault(Fault::None);
+        let turns = (0..5).map(|turn| turn * 5_000);
+        let events: Vec<Event> = turns
+            .flat_map(|at| [(at + 500, closes), (at + 1_200, mend)])
+            .collect();
+        let (_, stage, _) = play(&[50.0; 30], Fault::None, &events);
+        let times = |id| {
+            let sent = colours_to(&stage, id).into_iter().map(|sent| sent.0);
+            sent.collect::<Vec<_>>()
+        };
+        assert_eq!(times(1), [0, 1_000, 5_000, 10_000, 30_000, 30_000]);
+        assert_eq!(times(2), [0, 5_000, 6_000, 10_000, 30_000, 30_000]);
+    }
+
+    #[test]
+    fn a_refused_repeat_is_not_sent_again_after_a_rescan() {
+        let refused: Event = (500, |stage| stage.server.set_fault(refuse(1050)));
+        let mend: Event = (1_200, |stage| stage.server.set_fault(Fault::None));
+        let rescan: Event = (9_000, |stage| {
+            stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
+        });
+        let (_, stage, _) = play(&[50.0; 20], Fault::None, &[refused, mend, rescan]);
+        let one: Vec<_> = colours_to(&stage, 1).iter().map(|sent| sent.0).collect();
+        assert_eq!(one, [0, 1_000, 10_000, 20_000, 20_000]);
+    }
+
+    #[test]
+    fn a_repeat_never_goes_to_an_old_id() {
+        // One's old ID is another device's before its repeat is due.
+        let change: Event = (800, |stage| {
+            let devices = list(&[(1, "Other"), (4, "One"), (2, "Two")]);
+            stage.server.set_devices(devices);
+        });
+        let (_, stage, _) = play(&[50.0; 10], Fault::None, &[change]);
+        assert_eq!(colours_to(&stage, 1).len(), 1, "{:?}", stage.sent);
+        let one: Vec<_> = colours_to(&stage, 4).iter().map(|sent| sent.0).collect();
+        assert_eq!(one, [5_000, 6_000, 10_000, 10_000]);
+    }
+
+    #[test]
+    fn a_second_blue_that_fails_is_not_reported() {
+        // OpenRGB takes the first blue, and then its list changes or it sends nonsense.
+        let changes: fn(&mut Stage) = |stage| {
+            let changed = message(0, 100, &[]);
+            stage.server.set_fault(Fault::Unasked(1050, changed));
+        };
+        let nonsense: fn(&mut Stage) = |stage| {
+            stage.server.set_fault(Fault::Unasked(1050, vec![0; 16]));
+        };
+        for event in [changes, nonsense] {
+            let events = [(2_000, event)];
+            let (stage, _) = play_to_ram(&[(1, "RAM")], &[50.0; 2], Fault::None, &events);
+            assert_eq!(stage.sent[3..], [(2_000, 1, IDLE)]);
+            assert!(stage.said.is_empty(), "{:?}", stage.said);
+        }
+    }
+
+    #[test]
+    fn each_device_gets_its_first_blue_before_any_gets_its_second() {
+        // Two's first blue is refused by a list that changes, so it takes another second.
+        let moves: Event = (2_000, |stage| {
+            let changed = message(0, 100, &[]);
+            stage.server.set_fault(Fault::Unasked(1050, changed));
+        });
+        let mend: Event = (2_200, |stage| stage.server.set_fault(Fault::None));
+        let (_, stage, _) = play(&[50.0; 2], Fault::None, &[moves, mend]);
+        let blue = stage.sent.iter().filter(|sent| sent.2 == IDLE);
+        let blue: Vec<_> = blue.map(|sent| (sent.0, sent.1)).collect();
+        assert_eq!(blue, [(2_000, 1), (3_200, 2), (3_200, 1), (3_200, 2)]);
+        assert_eq!(stage.said.len(), 1, "{:?}", stage.said);
     }
 
     #[test]
@@ -774,8 +1010,8 @@ mod tests {
         let colours: Vec<_> = changes.iter().filter_map(Change::colour).collect();
         let idle = [0x2a, 0x5c, 0xff];
         let fade = [[0x42, 0x50, 0xff], [0x59, 0x44, 0xff], [0x65, 0x3e, 0xff]];
-        assert_eq!(colours, [&[idle][..], &fade, &[idle]].concat());
-        assert_eq!(counts, "One: 5 colour updates\nTwo: 5 colour updates\n");
+        assert_eq!(colours, [&[idle; 2][..], &fade, &[idle; 2]].concat());
+        assert_eq!(counts, "One: 7 colour updates\nTwo: 7 colour updates\n");
         for pair in changes.windows(2) {
             let gap = pair[1].at - pair[0].at;
             assert!(gap >= Duration::from_millis(200), "{gap:?}");
@@ -803,9 +1039,11 @@ mod tests {
         assert_eq!(set_ups(&stage.sent[..4]), [(0, 1, IDLE), (0, 2, IDLE)]);
         // It connects at 3, 8, and 13 seconds, and waits a second for the list to settle.
         assert_eq!(stage.server.connections(), 4);
-        let back = set_ups(&stage.sent[4..8]);
+        assert_eq!(stage.sent[4..6], [(1_000, 1, IDLE), (1_000, 2, IDLE)]);
+        let back = set_ups(&stage.sent[6..10]);
         assert_eq!(back, [(14_000, 2, FULL), (14_000, 3, FULL)]);
-        assert_eq!(stage.sent[8..], [(16_000, 2, IDLE), (16_000, 3, IDLE)]);
+        assert_eq!(stage.sent[10..12], [(15_000, 2, FULL), (15_000, 3, FULL)]);
+        assert_eq!(stage.sent[12..], [2, 3, 2, 3].map(|id| (16_000, id, IDLE)));
         let [changed, lost, back] = stage.said.as_slice() else {
             panic!("{:?}", stage.said);
         };
@@ -823,7 +1061,8 @@ mod tests {
         };
         let (ended, stage, _) = play(&[50.0; 9], Fault::None, &[(2_000, update)]);
         assert_eq!(ended, Err(ErrorKind::TooOld));
-        assert_eq!(stage.sent.len(), 4);
+        // The two devices' modes, colours, and repeats.
+        assert_eq!(stage.sent.len(), 6);
     }
 
     #[test]
@@ -842,7 +1081,8 @@ mod tests {
         let events: [Event; 2] = [(2_000, slow), (8_000, silent)];
         let (_, stage, _) = play(&[50.0; 10], Fault::None, &events);
         // The try at 5 seconds times out. The next connects at once, and the list has to settle.
-        assert_eq!(set_ups(&stage.sent[4..]), [(6_200, 4, BUSY)]);
+        assert_eq!(set_ups(&stage.sent[6..8]), [(6_200, 4, BUSY)]);
+        assert_eq!(stage.sent[8..], [(7_200, 4, BUSY)]);
         assert_eq!(stage.server.connections(), 2);
         assert!(started.elapsed() < PATIENCE, "{:?}", started.elapsed());
     }
@@ -891,7 +1131,8 @@ mod tests {
         };
         let events: [Event; 2] = [(2_000, no_list), (7_200, stop_now)];
         let (_, stage, _) = play(&[50.0; 20], Fault::None, &events);
-        assert_eq!(set_ups(&stage.sent[4..]), [(8_200, 4, IDLE)]);
+        assert_eq!(set_ups(&stage.sent[6..8]), [(8_200, 4, IDLE)]);
+        assert_eq!(stage.sent[8..], [(8_200, 4, IDLE)]);
     }
 
     #[test]
@@ -915,10 +1156,12 @@ mod tests {
                 (13_000, with_two),
             ],
         );
-        let set_ups = set_ups(&stage.sent[..10]);
-        assert_eq!(set_ups[2..3], [(8_600, 4, BUSY)]);
-        assert_eq!(set_ups[3..], [(14_000, 4, BUSY), (14_000, 5, BUSY)]);
-        assert_eq!(stage.sent[10..], [(16_000, 4, IDLE), (16_000, 5, IDLE)]);
+        assert_eq!(set_ups(&stage.sent[6..8]), [(8_600, 4, BUSY)]);
+        assert_eq!(stage.sent[8..9], [(9_600, 4, BUSY)]);
+        let both = set_ups(&stage.sent[9..13]);
+        assert_eq!(both, [(14_000, 4, BUSY), (14_000, 5, BUSY)]);
+        assert_eq!(stage.sent[13..15], [(15_000, 4, BUSY), (15_000, 5, BUSY)]);
+        assert_eq!(stage.sent[15..], [4, 5, 4, 5].map(|id| (16_000, id, IDLE)));
         let changed = "OpenRGB's list of devices changed, so Alien Light is reading it again.";
         let missing = "Two is left out, because OpenRGB no longer lists it. Alien Light looks for \
                        it again when OpenRGB's list changes.";
@@ -940,7 +1183,9 @@ mod tests {
         // starts at 200 ms, when the pause reports the news that the first change ran into.
         let first = [6, 1, 2].map(|id| (1_200, id, BUSY));
         assert_eq!(set_ups(&stage.sent[..6]), first);
-        assert_eq!(stage.sent[6..], [6, 1, 2].map(|id| (6_000, id, IDLE)));
+        assert_eq!(stage.sent[6..9], [6, 1, 2].map(|id| (2_200, id, BUSY)));
+        let blue = [6, 1, 2, 6, 1, 2].map(|id| (6_000, id, IDLE));
+        assert_eq!(stage.sent[9..], blue);
     }
 
     #[test]
@@ -970,7 +1215,8 @@ mod tests {
                 assert!(apart, "{fault:?}: {times:?}");
             }
             assert!(one.last().unwrap().0 >= 10_000, "{fault:?}: {one:?}");
-            assert_eq!(two.len(), if two_follows { 2 } else { 0 }, "{fault:?}");
+            // Its mode, its colour, and the repeat.
+            assert_eq!(two.len(), if two_follows { 3 } else { 0 }, "{fault:?}");
             assert!(counts.starts_with("One: 0 colour updates\n"), "{counts}");
             let told = stage.said.iter().filter(|said| said.contains(news));
             assert_eq!(told.count(), 1, "{fault:?}: {:?}", stage.said);
@@ -991,7 +1237,8 @@ mod tests {
         let (_, stage, _) = play(&[50.0; 12], refused, &[(8_000, change)]);
         let (one, two): (Vec<Sent>, Vec<Sent>) = stage.sent.iter().partition(|sent| sent.1 == 1);
         assert_eq!(one, [0, 5_000, 10_000].map(|at| (at, 1, None)));
-        assert_eq!(set_ups(&two[2..4]), [(9_000, 4, BUSY)]);
+        assert_eq!(two[2], (1_000, 2, BUSY));
+        assert_eq!(set_ups(&two[3..5]), [(9_000, 4, BUSY)]);
     }
 
     #[test]
@@ -1028,10 +1275,12 @@ mod tests {
                 (6_000, |stage| stage.clock += Duration::from_hours(8)),
             ],
         );
-        let set_ups = set_ups(&stage.sent[..12]);
-        let one: Vec<_> = set_ups.iter().filter(|sent| sent.1 == 1).collect();
-        assert_eq!(one, [&(0, 1, BUSY), &(6_000, 1, BUSY), &(16_000, 1, BUSY)]);
-        assert_eq!(stage.sent[12..], [(30_000, 1, IDLE), (30_000, 2, IDLE)]);
+        // Each time, both devices get their mode and colour, and then the repeat a second later.
+        for (sent, at) in stage.sent.chunks(6).zip([0, 6_000, 16_000]) {
+            assert_eq!(set_ups(&sent[..4]), [(at, 1, BUSY), (at, 2, BUSY)]);
+            assert_eq!(sent[4..], [(at + 1_000, 1, BUSY), (at + 1_000, 2, BUSY)]);
+        }
+        assert_eq!(stage.sent[18..], [1, 2, 1, 2].map(|id| (30_000, id, IDLE)));
     }
 
     #[test]
@@ -1042,18 +1291,19 @@ mod tests {
         };
         let (_, stage, counts) = play(&[50.0; 2], Fault::None, &[(2_000, move_one)]);
         assert_eq!(
-            set_ups(&stage.sent[4..]),
+            set_ups(&stage.sent[6..10]),
             [(3_000, 7, IDLE), (3_000, 2, IDLE)]
         );
-        assert_eq!(counts, "One: 2 colour updates\nTwo: 2 colour updates\n");
+        assert_eq!(stage.sent[10..], [(3_000, 7, IDLE), (3_000, 2, IDLE)]);
+        assert_eq!(counts, "One: 4 colour updates\nTwo: 4 colour updates\n");
 
         let leave = |stage: &mut Stage| stage.server.go_away();
         let (ended, stage, counts) = play(&[50.0; 4], Fault::None, &[(2_000, leave)]);
         assert_eq!(ended, Ok(()));
-        assert_eq!((stage.now.as_secs(), stage.sent.len()), (4, 4));
+        assert_eq!((stage.now.as_secs(), stage.sent.len()), (4, 6));
         let last = "OpenRGB is away, so these devices couldn't be set to blue: One, Two.";
         assert_eq!(stage.said.last().unwrap(), last);
-        assert_eq!(counts, "One: 1 colour update\nTwo: 1 colour update\n");
+        assert_eq!(counts, "One: 2 colour updates\nTwo: 2 colour updates\n");
     }
 
     const PAIR: [(u32, &str); 3] = [(1, "RAM"), (2, "RAM"), (3, "Other")];
@@ -1071,8 +1321,9 @@ mod tests {
     fn devices_that_share_a_name_all_follow_the_load() {
         let (stage, counts) = play_to_ram(&PAIR, &[50.0; 3], Fault::None, &[]);
         assert_eq!(set_ups(&stage.sent[..4]), [(0, 1, BUSY), (0, 2, BUSY)]);
-        assert_eq!(stage.sent[4..], [(3_000, 1, IDLE), (3_000, 2, IDLE)]);
-        let expected = "RAM (1 of 2): 2 colour updates\nRAM (2 of 2): 2 colour updates\n";
+        assert_eq!(stage.sent[4..6], [(1_000, 1, BUSY), (1_000, 2, BUSY)]);
+        assert_eq!(stage.sent[6..], [1, 2, 1, 2].map(|id| (3_000, id, IDLE)));
+        let expected = "RAM (1 of 2): 4 colour updates\nRAM (2 of 2): 4 colour updates\n";
         assert_eq!(counts, expected);
         assert!(stage.said.is_empty(), "{:?}", stage.said);
 
@@ -1092,17 +1343,23 @@ mod tests {
         };
         let events: [Event; 3] = [(6_000, one), (13_000, one), (20_000, three)];
         let (stage, counts) = play_to_ram(&PAIR, &[50.0; 23], Fault::None, &events);
-        let set_ups = set_ups(&stage.sent[4..14]);
-        assert_eq!(set_ups[..2], [(7_000, 2, BUSY), (14_000, 2, BUSY)]);
-        assert_eq!(set_ups[2..], [5, 4, 6].map(|id| (21_000, id, BUSY)));
-        assert_eq!(stage.sent[14..], [5, 4, 6].map(|id| (23_000, id, IDLE)));
+        for (sent, at) in stage.sent[6..12].chunks(3).zip([7_000, 14_000]) {
+            assert_eq!(set_ups(&sent[..2]), [(at, 2, BUSY)]);
+            assert_eq!(sent[2], (at + 1_000, 2, BUSY));
+        }
+        let all = set_ups(&stage.sent[12..18]);
+        assert_eq!(all, [5, 4, 6].map(|id| (21_000, id, BUSY)));
+        let repeats = [5, 4, 6].map(|id| (22_000, id, BUSY));
+        assert_eq!(stage.sent[18..21], repeats);
+        let blue = [5, 4, 6, 5, 4, 6].map(|id| (23_000, id, IDLE));
+        assert_eq!(stage.sent[21..], blue);
         let changed = "OpenRGB's list of devices changed, so Alien Light is reading it again.";
         let missing = "RAM (2 of 2) is left out, because OpenRGB no longer lists it. Alien Light \
                        looks for it again when OpenRGB's list changes.";
         let back = "RAM (2 of 3) follows the load again.";
         assert_eq!(stage.said, [changed, missing, changed, changed, back]);
-        let expected = "RAM (1 of 3): 5 colour updates\nRAM (2 of 3): 3 colour updates\n\
-                        RAM (3 of 3): 2 colour updates\n";
+        let expected = "RAM (1 of 3): 10 colour updates\nRAM (2 of 3): 6 colour updates\n\
+                        RAM (3 of 3): 4 colour updates\n";
         assert_eq!(counts, expected);
     }
 
@@ -1140,7 +1397,8 @@ mod tests {
         let known = [(1, "RAM")];
         let (stage, _) = play_to_ram(&known, &[50.0; 2], Fault::None, &[push_down]);
         let blue = [(3_000, 4, IDLE), (3_000, 1, IDLE)];
-        assert_eq!(set_ups(&stage.sent[2..]), blue);
+        assert_eq!(set_ups(&stage.sent[3..7]), blue);
+        assert_eq!(stage.sent[7..], blue);
 
         // Only 2 was changed, and it's now where 1 was.
         let swap: Event = (2_000, |stage| {

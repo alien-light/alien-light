@@ -143,10 +143,12 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_device_blue() {
         assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
 
         let changes = server.changes();
-        assert_eq!(changes.len(), 3, "{changes:?}");
+        assert_eq!(changes.len(), 4, "{changes:?}");
         let mut lit = vec![[0; 3]; 20];
         lit[8..10].copy_from_slice(&[[0x2a, 0x5c, 0xff], [0xff, 0x1f, 0x3a]]);
         assert_eq!(changes[1].colours, Some(lit));
-        assert_eq!(changes[2].colour(), Some([0x2a, 0x5c, 0xff]));
+        for blue in &changes[2..] {
+            assert_eq!(blue.colour(), Some([0x2a, 0x5c, 0xff]));
+        }
     }
 }
