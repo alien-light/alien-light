@@ -33,7 +33,9 @@ impl SimulatedLoad {
                 .chain((1..=30).rev().map(risen))
                 .chain(hold(0.0, 10))
                 .collect(),
-            "jump" => hold(0.0, 15).chain(hold(100.0, 15)).collect(),
+            "jump" => [0_u8, 0, 0, 10, 20, 30, 30, 30, 30, 20, 10, 0]
+                .map(risen)
+                .into(),
             "blips" => [(0.0, 10), (16.0, 4), (0.0, 10), (10.0, 4)]
                 .into_iter()
                 .flat_map(|(load, readings)| hold(load, readings))
@@ -112,8 +114,12 @@ mod tests {
     }
 
     #[test]
-    fn jump_goes_from_idle_to_full_and_back_then_repeats() {
-        assert_eq!(runs("jump", 60), [(0.0, 15), (100.0, 15)].repeat(2));
+    fn jump_rises_and_falls_in_three_readings_each_then_repeats() {
+        let thirds = [0, 0, 0, 1, 2, 3, 3, 3, 3, 2, 1, 0].repeat(3);
+        for (reading, (load, third)) in cpu("jump", 36).into_iter().zip(thirds).enumerate() {
+            let expected = third as f32 * 100.0 / 3.0;
+            assert!((load - expected).abs() < 0.001, "{reading}: {load}");
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ It needs OpenRGB 1.0 or later, running on the same computer with its server star
 10. `alien-light run --layout pc-layout.toml --simulate-load 50` follows a simulated load instead of this PC's, for trying things out. **It still changes real devices, unless `--dry-run` is there too.** `--simulate-load` also goes with `--device` and `--sweep`, and it's no use by itself without `--dry-run`. It takes one of these, and each pattern repeats until the program is stopped:
     - A whole number from 0 to 100 holds that load, as the CPU's. 0 is blue, 50 is purple, and 100 is red.
     - `rise` climbs evenly from 0 to 100 over 30 seconds, holds for 10, falls evenly over 30, and holds for 10.
-    - `jump` is 0 for 15 seconds, then 100 for 15.
+    - `jump` is a quick rise and fall: 0 for 3 seconds, up to 100 over 3, 100 for 3, and down to 0 over 3.
     - `blips` is 0 for 10 seconds, 16 for 4, 0 for 10, and 10 for 4, like the small bumps of an idle PC.
 
     The times are approximate, because it counts readings and not the clock. It says on stderr at the start that the load is simulated.
