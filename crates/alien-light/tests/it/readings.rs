@@ -3,8 +3,6 @@
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
-    thread,
-    time::Duration,
 };
 
 use alien_light_openrgb_fake::{FakeServer, Fault, sample_devices};
@@ -12,6 +10,7 @@ use alien_light_openrgb_fake::{FakeServer, Fault, sample_devices};
 use crate::{
     alien_light,
     check::{in_file, layout, part},
+    wait_until,
 };
 
 const NOTE: &str = "Alien Light is following a simulated load, not this PC's. To follow this PC's, \
@@ -33,16 +32,9 @@ fn run(server: &FakeServer, extra: &[&str]) -> Command {
 fn first_colours(extra: &[&str]) -> (Vec<[u8; 3]>, String) {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let mut child = run(&server, extra).spawn().unwrap();
-    let colours = loop {
-        if let Some(colours) = server.changes().into_iter().find_map(|each| each.colours) {
-            break colours;
-        }
-        if child.try_wait().unwrap().is_some() {
-            let errors = child.wait_with_output().unwrap().stderr;
-            panic!("it sent no colour: {}", String::from_utf8_lossy(&errors));
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
+    let first = || server.changes().into_iter().find_map(|each| each.colours);
+    wait_until(&mut child, || first().is_some());
+    let colours = first().unwrap();
     child.kill().unwrap();
     let errors = child.wait_with_output().unwrap().stderr;
     (colours, String::from_utf8(errors).unwrap())

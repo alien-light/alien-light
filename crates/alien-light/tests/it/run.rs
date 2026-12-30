@@ -6,12 +6,14 @@ use std::{
     io::{BufRead, BufReader},
     net::{Ipv4Addr, TcpListener},
     process::{Child, Command, Output, Stdio},
+    sync::mpsc,
+    thread,
 };
 
 use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
 
 use crate::{
-    alien_light,
+    PATIENT, alien_light,
     check::{in_file, layout, point},
     ended, wait_until,
 };
@@ -105,16 +107,32 @@ fn a_wrong_name_changes_nothing_and_says_why() {
     }
 }
 
-/// Starts the program, and returns it once it says it's waiting, with what it said.
+/// Starts the program, and returns it once it says it's waiting, with what it said. If it ends or
+/// takes too long first, this fails with what it said.
 fn waiting(mut command: Command) -> (Child, String) {
     let mut child = command.spawn().unwrap();
     let mut errors = BufReader::new(child.stderr.take().unwrap());
-    let mut said = String::new();
-    while !said.contains("Press Ctrl+C") {
-        assert_ne!(errors.read_line(&mut said).unwrap(), 0, "{said}");
+    let is_waiting = |said: &str| said.contains("Press Ctrl+C");
+    // A read has no time limit, so another thread does it.
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut said = String::new();
+        while !is_waiting(&said) && errors.read_line(&mut said).unwrap() > 0 {}
+        sender.send((said, errors.into_inner())).unwrap();
+    });
+    let heard = receiver.recv_timeout(PATIENT);
+    let (said, errors) = heard.unwrap_or_else(|_| {
+        // This ends the read too.
+        child.kill().unwrap();
+        receiver.recv().unwrap()
+    });
+    if !is_waiting(&said) {
+        child.kill().unwrap();
+        let status = child.wait().unwrap();
+        panic!("it should have said that it's waiting: {status}: {said}");
     }
     // It can still say something, so its standard error has to stay open.
-    child.stderr = Some(errors.into_inner());
+    child.stderr = Some(errors);
     (child, said)
 }
 
@@ -174,7 +192,8 @@ fn ctrl_c_ends_a_wait_with_nothing_sent() {
     let started = Instant::now();
     let mut kill = Command::new("kill");
     let sent = kill.args(["-s", "INT", &child.id().to_string()]).status();
-    assert!(sent.unwrap().success());
+    let sent = sent.unwrap();
+    assert!(sent.success(), "{sent}");
     child.wait().unwrap();
     assert!(
         started.elapsed() < Duration::from_secs(1),
@@ -213,7 +232,8 @@ fn a_dry_run_cannot_name_a_device() {
 pub(crate) fn stop(child: Child, signal: &str) -> Output {
     let mut kill = Command::new("kill");
     let sent = kill.args(["-s", signal, &child.id().to_string()]).status();
-    assert!(sent.unwrap().success());
+    let sent = sent.unwrap();
+    assert!(sent.success(), "{sent}");
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{signal}: {:?}", output.status);
     output

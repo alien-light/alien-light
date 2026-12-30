@@ -257,14 +257,19 @@ fn the_gap_starts_when_a_slow_openrgb_answers() {
 }
 
 #[test]
-fn a_change_after_a_long_quiet_time_still_works() {
-    // A whole listing has 10 times the limit for a reply, and that mustn't run out in between.
+fn a_change_after_a_long_quiet_time_gets_its_whole_time_limit() {
     let server = FakeServer::start(sample_devices(), Fault::None);
-    let mut client = Client::connect(server.port(), GAP).unwrap();
-    let devices = client.devices().unwrap();
+    let (mut client, devices) = connect(&server);
+    // A whole listing has 10 times the limit for a reply, and that mustn't run out in between.
+    client.set_timeout(GAP, None);
     client.wait(GAP * 11).unwrap();
+    // Without an answer, a slow PC can't fail this, because it can only take longer.
+    server.set_fault(Fault::Silent(1100));
+    let started = Instant::now();
     let changed = client.choose_led_mode(&devices[0]);
-    assert_eq!(changed.map_err(|error| error.kind()), Ok(()));
+    let took = started.elapsed();
+    assert_eq!(changed.unwrap_err().kind(), ErrorKind::Timeout);
+    assert!(took >= GAP, "{took:?}");
 }
 
 #[test]
