@@ -3,12 +3,14 @@
 
 use std::{
     ffi::OsStr,
+    hint,
     io::{BufRead, BufReader},
     path::Path,
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
 };
-#[cfg(unix)]
-use std::{thread, time::Duration};
 
 #[cfg(unix)]
 use alien_light_openrgb_fake::Change;
@@ -97,6 +99,39 @@ fn a_dry_run_sweeps_in_the_direction_given() {
     });
     assert_eq!(lines[1].matches('#').count(), 2, "{lines:?}");
     assert_eq!(server.connections(), 0);
+}
+
+#[test]
+fn a_sweep_reaches_the_devices() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let line = "leds = [0, 7]\nline = { from = [1, 1, 1], to = [1, 40, 1] }";
+    let file = layout(&[part("ring", "Fan Hub", "Inner ring", line)]);
+    // An idle PC would show blue either way, so keep a quarter of this one's CPU busy.
+    let threads = thread::available_parallelism().unwrap().get().div_ceil(4);
+    let done = AtomicBool::new(false);
+    let work = || {
+        while !done.load(Ordering::Relaxed) {
+            hint::spin_loop();
+        }
+    };
+    let found = in_file("climb-real-sweep", file, |file| {
+        let mut child = run(&server, file, &["--sweep", "-y"]).spawn().unwrap();
+        let found = thread::scope(|scope| {
+            (0..threads).for_each(|_| drop(scope.spawn(work)));
+            // They're level, so a climb never gives the first and the last different colours.
+            let found = (0..400).any(|_| {
+                thread::sleep(Duration::from_millis(50));
+                let mut sent = server.changes().into_iter().filter_map(|each| each.colours);
+                sent.any(|colours| colours[0] != colours[7])
+            });
+            done.store(true, Ordering::Relaxed);
+            found
+        });
+        child.kill().unwrap();
+        child.wait().unwrap();
+        found
+    });
+    assert!(found, "{:?}", server.changes());
 }
 
 #[test]
