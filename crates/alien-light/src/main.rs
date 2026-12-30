@@ -18,13 +18,14 @@ mod identify;
 mod load;
 mod meter;
 mod run;
+mod target;
 mod untrusted;
 
 use std::io::{self, Write};
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgAction, Command, value_parser};
-use identify::{Leds, Target};
+use target::{Leds, Target};
 
 /// The port OpenRGB's server uses unless someone changes it.
 const OPENRGB_PORT: &str = "6742";
@@ -61,6 +62,7 @@ fn main() -> Result<()> {
                 .context("--port should have a default")?;
             let text = |name| arguments.get_one::<String>(name).cloned();
             let target = Target {
+                asker: &identify::ASKER,
                 device: text("device").context("--device should be required")?,
                 location: text("location"),
                 zone: text("zone").context("--zone should be required")?,
