@@ -1,7 +1,7 @@
 //! What `alien-light check` says about a file, through a fake OpenRGB server.
 
 use std::{
-    env, fs,
+    fs,
     net::{Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{self, Output},
@@ -20,7 +20,9 @@ fn check_file(port: u16, file: &Path) -> Output {
 
 /// Checks a file with this in it, where `test` keeps its name apart from other tests' files.
 fn check(port: u16, test: &str, contents: impl AsRef<[u8]>) -> Output {
-    let file = env::temp_dir().join(format!("alien-light-{}-{test}.toml", process::id()));
+    // Cargo's folder for these tests is inside the project, not one that every user can write to.
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let file = folder.join(format!("{}-{test}.toml", process::id()));
     fs::write(&file, contents).unwrap();
     let output = check_file(port, &file);
     fs::remove_file(&file).unwrap();
