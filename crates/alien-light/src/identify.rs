@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 
 use crate::{
     devices::{PATIENCE, explain},
-    run::{SETTLED, check, find, stop_flag},
+    run::{QUICK, SETTLED, check, find, stop_flag},
     target::{Asker, Leds, Target},
     untrusted::clean,
 };
@@ -117,7 +117,12 @@ fn light(
             let _ = writeln!(out, "{which}. Press Ctrl+C to stop.");
             wait(client, stop)
         });
-    leave_blue(client, target, device)?;
+    if let Err(left) = leave_blue(client, target, device) {
+        return Err(match ended {
+            Ok(()) => left,
+            Err(ended) => left.context(format!("The LEDs couldn't stay lit: {ended}")),
+        });
+    }
     ended.with_context(|| {
         format!("The LEDs couldn't stay lit, so {name} is blue again. Try this again.")
     })
@@ -137,7 +142,7 @@ fn wait(client: &mut Client, stop: &AtomicBool) -> Result<(), Error> {
 
 /// Sets the whole device to the idle colour, and finds it again first if OpenRGB's list changed.
 fn leave_blue(client: &mut Client, target: &Target, shown: &Device) -> Result<()> {
-    let sent = client.set_colour(shown, channels(IDLE));
+    let sent = send_blue(client, shown);
     let mut left = sent.map_err(anyhow::Error::new);
     for _ in 0..TRIES {
         let error = left.as_ref().err().and_then(|each| each.downcast_ref());
@@ -166,7 +171,18 @@ fn find_and_leave_blue(client: &mut Client, target: &Target, shown: &Device) -> 
         "OpenRGB no longer lists it in the same place, or no longer lets its LEDs be set",
     )?;
     client.choose_led_mode(device)?;
+    send_blue(client, device)?;
+    Ok(())
+}
+
+/// Sends the idle colour twice, because OpenRGB accepts a change before it writes it to the device,
+/// so a write that fails goes unseen. The client keeps the two apart.
+fn send_blue(client: &mut Client, device: &Device) -> Result<(), Error> {
     client.set_colour(device, channels(IDLE))?;
+    // Nobody is told if only the second fails, because OpenRGB has already accepted the blue, and
+    // it's most likely showing. Nothing is sent after this, so the shorter wait affects only it.
+    client.set_timeout(QUICK, None);
+    let _ = client.set_colour(device, channels(IDLE));
     Ok(())
 }
 
@@ -179,7 +195,7 @@ mod tests {
     };
 
     use alien_light_openrgb::Client;
-    use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
+    use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, message, sample_devices};
 
     use super::{ASKER, Leds, Target, light};
 
@@ -268,14 +284,17 @@ mod tests {
             assert_eq!(error, "");
             let mut expected = vec![DARK; 20];
             expected[first..first + lit.len()].copy_from_slice(lit);
-            let [mode, colours, blue] = changes.as_slice() else {
+            let [mode, colours, blue, again] = changes.as_slice() else {
                 panic!("{changes:?}");
             };
-            assert_eq!([mode.device, colours.device, blue.device], [7; 3]);
+            assert!(changes.iter().all(|change| change.device == 7));
             assert_eq!(mode.colours, None);
             assert_eq!(colours.colours, Some(expected), "{zone} {leds}");
             assert_eq!(blue.colours, Some(vec![IDLE; 20]));
-            assert!(colours.at - mode.at >= Duration::from_millis(200));
+            assert_eq!(again.colours, blue.colours);
+            for (before, after) in [(mode, colours), (blue, again)] {
+                assert!(after.at - before.at >= Duration::from_millis(200));
+            }
         }
     }
 
@@ -292,7 +311,7 @@ mod tests {
             let known = list(&[(1, "RAM", locations[0]), (2, "RAM", locations[1])]);
             let target = target("RAM", Some(piece), "Inner ring", "0");
             let (changes, error) = play(known, Fault::None, &target, |_| {});
-            assert_eq!((changes.len(), error.as_str()), (3, ""));
+            assert_eq!((changes.len(), error.as_str()), (4, ""));
             assert!(changes.iter().all(|change| change.device == expected));
         }
     }
@@ -319,7 +338,8 @@ mod tests {
             let (changes, error) = play(list(known), Fault::None, &target, event);
             assert_eq!(error, "");
             assert!(changes[..2].iter().all(|change| change.device == 1));
-            assert_eq!(sent(&changes[2..]), [(2, None), (2, Some(IDLE))]);
+            let blue = (2, Some(IDLE));
+            assert_eq!(sent(&changes[2..]), [(2, None), blue, blue]);
         }
     }
 
@@ -331,13 +351,16 @@ mod tests {
             server.set_devices(list(&[(1, "RAM", SECOND), (3, "Other", FIRST)]));
         };
         let known = [(1, "RAM", FIRST), (2, "RAM", SECOND)];
-        for (event, why) in [
-            (gone, "OpenRGB no longer lists it"),
-            (FakeServer::go_away, "the connection to OpenRGB closed"),
+        let closed = "the connection to OpenRGB closed early";
+        // The closed connection also ends the wait, so both are told.
+        let unlit = format!("The LEDs couldn't stay lit: {closed}: ");
+        for (event, first, why) in [
+            (gone, "", "OpenRGB no longer lists it"),
+            (FakeServer::go_away, &unlit, closed),
         ] {
             let target = target("RAM", Some("0x19"), "Inner ring", "0-7");
             let (changes, error) = play(list(&known), Fault::None, &target, event);
-            assert!(error.starts_with(&format!("{left}{why}")), "{error}");
+            assert!(error.starts_with(&format!("{first}{left}{why}")), "{error}");
             assert_eq!(changes.len(), 2, "{changes:?}");
         }
     }
@@ -389,6 +412,27 @@ mod tests {
             server.set_fault(Fault::None);
         });
         assert!(error.starts_with("The LEDs couldn't stay lit, so Hub is blue again"));
+        assert_eq!(sent(&changes[2..]), [(1, Some(IDLE)); 2]);
+
+        // The colours are refused, and so is the blue.
+        let (changes, error) = play(hub(), refused(1050), &target, |_| {});
+        let refusal = "OpenRGB refused a change, with status 5";
+        let both = format!("The LEDs couldn't stay lit: {refusal}: Hub couldn't be left blue.");
+        assert!(error.starts_with(&both), "{error}");
+        assert!(error.ends_with(refusal), "{error}");
+        assert_eq!(changes.len(), 3, "{changes:?}");
+    }
+
+    #[test]
+    fn a_second_blue_that_fails_is_not_reported() {
+        // OpenRGB takes the first blue, and then its list changes.
+        let changes: fn(&FakeServer) = |server| {
+            server.set_fault(Fault::Unasked(1050, message(0, 100, &[])));
+        };
+        let target = target("Hub", None, "Inner ring", "0-7");
+        let known = list(&[(1, "Hub", FIRST)]);
+        let (changes, error) = play(known, Fault::None, &target, changes);
+        assert_eq!(error, "");
         assert_eq!(sent(&changes[2..]), [(1, Some(IDLE))]);
     }
 
