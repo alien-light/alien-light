@@ -4,10 +4,12 @@
 //! lights.
 
 mod fade;
+mod place;
 
 use std::fmt;
 
 pub use fade::{Fade, UPDATE_GAP};
+pub use place::{Facing, Point, Shape};
 
 /// How hard the PC is working, with each load as a percentage.
 #[derive(Clone, Copy, Debug, PartialEq)]
