@@ -1073,7 +1073,7 @@ mod tests {
         Change, Device, FakeServer, Fault, Zone, message, sample_devices,
     };
 
-    use super::{Outside, PATIENCE, Plan, QUICK, Run, choose, wait_until_ready};
+    use super::{Link, Outside, PATIENCE, Plan, QUICK, Run, choose, wait_until_ready};
     use crate::{
         identify::ASKER,
         layout::Part,
@@ -1100,6 +1100,8 @@ mod tests {
         events: Vec<Event>,
         sent: Vec<Sent>,
         said: Vec<String>,
+        /// Whether the last pause was given a client to wait through.
+        connected: bool,
         /// Whether a device's LEDs can differ. `sent` then has only the first one's colour.
         by_layout: bool,
     }
@@ -1115,6 +1117,7 @@ mod tests {
                 events: events.to_vec(),
                 sent: Vec::new(),
                 said: Vec::new(),
+                connected: false,
                 by_layout,
             }
         }
@@ -1162,6 +1165,7 @@ mod tests {
 
         fn pause(&mut self, client: Option<&mut Client>) -> Result<(), Error> {
             self.note();
+            self.connected = client.is_some();
             self.now = self.now.saturating_add(UPDATE_GAP);
             self.clock = self.clock.checked_add(UPDATE_GAP).unwrap();
             let arriving = self.play_events();
@@ -1821,6 +1825,41 @@ mod tests {
         assert_eq!(stage.sent[18..], [1, 2, 1, 2].map(|id| (30_000, id, IDLE)));
     }
 
+    /// A run that follows One, before its first turn.
+    fn start() -> Run<Stage> {
+        let server = FakeServer::start(list(&[(1, "One")]), Fault::None);
+        let mut client = Client::connect(server.port(), Duration::from_secs(10)).unwrap();
+        let found = client.devices().unwrap();
+        let stage = Stage::new(server, &[], false);
+        Run::new(client, Plan::named(&found), &found, stage, Arc::default())
+    }
+
+    #[test]
+    fn only_time_that_no_work_explains_counts_as_sleep() {
+        let mut run = start();
+        let away = Duration::from_secs(3);
+        // A slow answer moves both clocks.
+        run.outside.now += away;
+        run.outside.clock += away;
+        run.pause().unwrap();
+        assert_eq!(run.awake_at, None);
+        // Sleep can move only the time of day.
+        run.outside.clock += away;
+        run.pause().unwrap();
+        assert_eq!(run.awake_at, Some(run.outside.now + super::AWAKE));
+    }
+
+    #[test]
+    fn a_pause_does_not_wait_through_a_lost_connection() {
+        // A closed connection ends a wait at once, so the program would never rest.
+        let mut run = start();
+        for (link, connected) in [(Link::Ready, true), (Link::Lost, false)] {
+            run.link = link;
+            run.pause().unwrap();
+            assert_eq!(run.outside.connected, connected, "{link:?}");
+        }
+    }
+
     #[test]
     fn stopping_reads_a_changed_list_but_does_not_wait_for_openrgb() {
         let move_one = |stage: &mut Stage| {
@@ -2052,6 +2091,34 @@ mod tests {
         let expected = "Colour updates sent:\n  4  RAM (0x19)\n  4  RAM (bus 2, 0x1a)\n";
         assert_eq!(counts, expected);
         assert!(stage.said.is_empty(), "{:?}", stage.said);
+    }
+
+    #[test]
+    fn a_part_lights_its_own_leds_in_the_zone_it_names() {
+        let mut known = ram(1, LOW, 5);
+        let zone = |name: &str, leds| Zone {
+            name: name.to_owned(),
+            leds,
+            ..Zone::default()
+        };
+        known.zones = vec![zone("Ring", 2), zone("Bar", 3)];
+        // Two LEDs each, in another order than the device has them.
+        let place = |zone: &str, leds: &str, heights: [f64; 2]| {
+            let mut part = part("0x19", 0, 0.0);
+            part.target.zone = zone.to_owned();
+            part.target.leds = Leds::parse(leds).unwrap();
+            part.places = heights.map(|z| [0.0, 0.0, z]).to_vec();
+            part
+        };
+        let parts = vec![
+            place("Bar", "1-2", [0.0, 200.0]),
+            place("Ring", "0-1", [400.0, 0.0]),
+        ];
+        let plan = |found: &[_]| Plan::laid_out(parts, None, found).unwrap();
+        let (_, stage, _) = play_plan(vec![known], plan, &[50.0], Fault::None, &[], true);
+        // The bar's first LED is in no part, so it shows the whole load's colour.
+        let expected = vec![IDLE, FULL, BUSY, FULL, BUSY];
+        assert_eq!(leds_to(&stage, 1)[0], (0, expected));
     }
 
     #[test]

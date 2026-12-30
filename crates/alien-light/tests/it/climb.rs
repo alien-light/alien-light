@@ -20,6 +20,7 @@ use crate::{
     check::{
         check_file, error, in_file, layout, part, point, with_no_devices, with_openrgb_closed,
     },
+    ended,
     identify::list,
 };
 
@@ -188,6 +189,14 @@ fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() 
             closed,
             with_openrgb_closed(|port| error(check_file(port, file)))
         );
+    });
+    // So does one beside a missing device, which alone would be worth waiting for.
+    let lamp = point("b", "Lamp", "Ring", "[0, 3]");
+    let both = layout(&[good.clone(), lamp, good.clone()]);
+    in_file("climb-both", both, |file| {
+        let errors = String::from_utf8(ended(&mut run(&server, file, &[])).stderr).unwrap();
+        let start = "Error: The file has 2 mistakes:";
+        assert!(errors.starts_with(start), "{errors}");
     });
     let nothing = "size = [1, 1, 1]\npart = []";
     in_file("climb-no-parts", nothing, |file| {

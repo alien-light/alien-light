@@ -1,7 +1,9 @@
 //! What the client reads when OpenRGB behaves.
 
 use alien_light_openrgb::{Device, devices};
-use alien_light_openrgb_fake::{self as fake, FakeServer, Fault, sample_devices};
+use alien_light_openrgb_fake::{
+    self as fake, FakeServer, Fault, describe, message, sample_devices,
+};
 
 use crate::PATIENT;
 
@@ -75,6 +77,19 @@ fn a_map_too_big_for_its_size_field_is_read_past() {
 #[test]
 fn no_devices_is_an_empty_list() {
     assert_eq!(list(Vec::new(), Fault::None), []);
+}
+
+#[test]
+fn an_answer_about_another_device_is_passed_over() {
+    let [hub, lamp] = sample_devices().try_into().unwrap();
+    let acknowledged = message(7, 10, &[1, 0, 0, 0, 0, 0, 0, 0]);
+    let details = [
+        message(7, 1, &describe(&hub)),
+        message(12, 1, &describe(&lamp)),
+    ];
+    let answer = [details.concat(), acknowledged].concat();
+    let found = list(vec![hub], Fault::Raw(1, answer));
+    assert_eq!(found[0].name, "Fan Hub");
 }
 
 #[test]

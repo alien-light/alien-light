@@ -307,6 +307,9 @@ mod tests {
             // A whole location counts, though it's also a piece of the other one.
             (hidraw, hidraw[0], 1),
             (hidraw, "hidraw10", 2),
+            // A location is matched as it's shown, which can't hold a control character.
+            (["a\u{1b}1", "a\u{1b}12"], "a\u{fffd}1", 1),
+            (["a\u{1b}1", "a\u{1b}2"], "\u{fffd}2", 2),
         ] {
             let known = list(&[(1, "RAM", locations[0]), (2, "RAM", locations[1])]);
             let target = target("RAM", Some(piece), "Inner ring", "0");
@@ -402,19 +405,26 @@ mod tests {
 
     #[test]
     fn a_refused_change_is_reported_and_nothing_stays_lit() {
-        let refused = |kind| Fault::Refused {
+        let refused_with = |kind, status| Fault::Refused {
             device: 1,
             kind,
-            status: 5,
+            status,
         };
+        let refused = |kind| refused_with(kind, 5);
         let hub = || list(&[(1, "Hub", FIRST)]);
         let target = target("Hub", None, "Inner ring", "0-7");
-        let (changes, error) = play(hub(), refused(1100), &target, |_| {});
-        assert!(
-            error.starts_with("Hub couldn't be changed, so nothing has changed"),
-            "{error}"
-        );
-        assert_eq!(sent(&changes), [(1, None)]);
+        // The mode is refused, the device is gone, or the list changes before the mode is sent.
+        let changed = Fault::Unasked(1, message(0, 100, &[]));
+        for (fault, tries) in [(refused(1100), 1), (refused_with(1100, 4), 1), (changed, 0)] {
+            let (changes, error) = play(hub(), fault, &target, |_| {});
+            let start = "Hub couldn't be changed, so nothing has changed";
+            assert!(error.starts_with(start), "{error}");
+            assert_eq!(sent(&changes), vec![(1, None); tries]);
+        }
+
+        // The mode is never answered, so it may have reached the device.
+        let (_, error) = play(hub(), Fault::Raw(1100, Vec::new()), &target, |_| {});
+        assert!(error.contains("Hub couldn't be left blue"), "{error}");
 
         // The colours are refused, and then the server takes the blue.
         let (changes, error) = play(hub(), refused(1050), &target, |server| {

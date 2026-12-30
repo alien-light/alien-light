@@ -139,7 +139,7 @@ fn an_openrgb_that_cannot_list_devices_leaves_them_unchecked() {
 }
 
 /// The fields after the zone, then the start and the end of the error.
-const SHAPES: [(&str, &str, &str); 17] = [
+const SHAPES: [(&str, &str, &str); 18] = [
     ("", "missing field `leds`", ". Correct that field."),
     (
         "leds = [0, 1]\npiont = [1, 1, 1]",
@@ -189,6 +189,11 @@ const SHAPES: [(&str, &str, &str); 17] = [
     (
         "leds = [0, 1]\nring = { centre = [9, 9, 9], radius = 0, facing = 'x', start = 0, clockwise = true }",
         "its `radius` is 0.",
+        "Use a number above 0.",
+    ),
+    (
+        "leds = [0, 1]\nring = { centre = [9, 9, 9], radius = -5, facing = 'x', start = 0, clockwise = true }",
+        "its `radius` is -5.",
         "Use a number above 0.",
     ),
     (
@@ -408,6 +413,15 @@ fn a_file_over_a_limit_is_refused_before_openrgb_is_asked() {
     );
     printed(check(server.port(), "limits", filled(0)));
 
+    // Rounding puts one of these LEDs a hair past the side, which still counts as inside.
+    let line = "leds = [0, 5]\nline = { from = [0.1, 1, 1], to = [0.1, 1, 9] }";
+    let edge = part("a", "Hub", "Ring", line);
+    printed(check(
+        server.port(),
+        "limits",
+        format!("size = [0.1, 9, 9]\n{edge}"),
+    ));
+
     // The LEDs of every part count towards the limit.
     let long = [
         point("a", "Hub", "Ring", "[0, 5999]"),
@@ -473,7 +487,15 @@ fn a_list_with_too_many_or_too_few_numbers_is_a_mistake() {
     let fine = point("a", "Hub", "Ring", "[0, 7]");
     let ring = "radius = 1, facing = 'x', start = 0, clockwise = true }";
     with_no_devices(|port| {
-        for size in ["[100, 50, 200, 1]", "[100,5, 50, 200]", "[100, 50]", "[]"] {
+        for size in [
+            "[100, 50, 200, 1]",
+            "[100,5, 50, 200]",
+            "[100, 50]",
+            "[]",
+            "[inf, 50, 200]",
+            "[100, 0, 200]",
+            "[100, 50, -200]",
+        ] {
             let text = error(check(port, "count", format!("size = {size}\n{fine}")));
             let start = "The file has a mistake:\n\nThe layout's `size` needs three finite numbers";
             assert!(text.starts_with(start), "{size}: {text}");

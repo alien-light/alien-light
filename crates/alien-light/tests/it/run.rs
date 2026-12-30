@@ -96,12 +96,13 @@ fn a_wrong_name_changes_nothing_and_says_why() {
         assert!(!errors.contains('\u{1b}'), "{errors:?}");
         assert!(changes.is_empty(), "{names:?}: {changes:?}");
     }
-    let (output, _) = finished(Vec::new(), Fault::None, &["Good"]);
-    let errors = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        errors.contains("OpenRGB hasn't found any devices"),
-        "{errors}"
-    );
+    // Without a name, it ends at once too, because there's nothing to wait for.
+    for names in [&["Good"][..], &[]] {
+        let (output, _) = finished(Vec::new(), Fault::None, names);
+        let errors = String::from_utf8(output.stderr).unwrap();
+        let start = "Error: OpenRGB hasn't found any devices";
+        assert!(errors.starts_with(start), "{errors}");
+    }
 }
 
 /// Starts the program, and returns it once it says it's waiting, with what it said.

@@ -391,6 +391,21 @@ mod tests {
     }
 
     #[test]
+    fn a_time_that_goes_back_does_not_bring_an_update_or_a_load_forward() {
+        let mut fade = Fade::default();
+        assert_eq!(play(&mut fade, cpu(0.0), 1_000..1_001), [(1_000, IDLE)]);
+        // A GPU that turns up starts a fade at once, but still 200 ms after the last update.
+        assert_eq!(play(&mut fade, gpu(100.0), 0..1_200), []);
+
+        // Going over the same second again doesn't make a load last any longer.
+        let mut fade = idle();
+        play(&mut fade, cpu(0.0), 1..10_000);
+        let again = [9_000, 10_000].into_iter().cycle().take(20);
+        play(&mut fade, cpu(100.0), again);
+        assert_eq!(fade.smoothed_percent(), 0.0);
+    }
+
+    #[test]
     fn a_wavering_load_with_a_spike_sends_next_to_nothing() {
         // Like a game's GPU load, one reading a second, which sent 39 updates before smoothing.
         let game = [

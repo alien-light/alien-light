@@ -57,11 +57,8 @@ fn wait_until(child: &mut Child, is_done: impl Fn() -> bool) {
 #[track_caller]
 fn ended(command: &mut Command) -> Output {
     let started = Instant::now();
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
     while child.try_wait().unwrap().is_none() {
         if started.elapsed() > PATIENT {
             child.kill().unwrap();

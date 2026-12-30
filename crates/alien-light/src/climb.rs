@@ -217,6 +217,7 @@ mod tests {
         let (from, to) = ([0.0, 0.0, 0.1], [9.0, 0.0, 0.1]);
         let line: Vec<_> = Shape::Line { from, to }.positions(50).collect();
         assert!(line.iter().any(|place| place[2] != line[0][2]), "{line:?}");
+        assert_eq!(Climb::new(&line).ends()[0].unwrap().1, None);
         for places in [line, at(&[3.0]), at(&[f64::NAN, f64::INFINITY])] {
             for position in [0.0, 0.3, 1.0] {
                 let expected = vec![colour_at(position); places.len()];
@@ -286,6 +287,9 @@ mod tests {
             0.0, 100.0, 50.0, 111.0, 100.0, 105.0, 150.0, 289.0, 360.0, 300.0,
         ];
         check(&parts, 360.0, &expected);
+        // Rounding makes 16.1 less 6.1 a hair more than the 10 mm that a level takes.
+        let edge: &[(f64, f64)] = &[(0.0, 6.1), (100.0, 6.1)];
+        check(&[edge, &[(50.0, 16.1)]], 100.0, &[0.0, 100.0, 50.0]);
     }
 
     #[test]
