@@ -45,24 +45,30 @@ pub(crate) fn dry_run(
     simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
+    let describe = if simulated.is_some() {
+        |load: Load| format!("simulated: {}", percent(load.cpu))
+    } else {
+        latest
+    };
     let loads = readings::start(simulated)?;
     let start = Instant::now();
     let parts = parts.iter().map(|part| (&*part.label, &*part.places));
     // Sleeping between calls, not until a set time, keeps each gap at least as long as the
     // fade needs. Otherwise a late call would make the next one too early, and skip it.
-    Ok(climb(parts.collect(), sweep, loads, out, || {
+    Ok(climb(parts.collect(), sweep, loads, describe, out, || {
         thread::sleep(UPDATE_GAP);
         start.elapsed()
     }))
 }
 
 /// Writes a line for each update as the colour follows `loads`, and a line below it for each part
-/// that changed. `parts` has each part's label, and where its LEDs are. `wait` waits for
-/// [`UPDATE_GAP`], then returns the time.
+/// that changed. `parts` has each part's label, and where its LEDs are. `describe` says what the
+/// load is, for the end of the line. `wait` waits for [`UPDATE_GAP`], then returns the time.
 fn climb(
     parts: Vec<(&str, &[Point])>,
     sweep: Option<Direction>,
     loads: impl Iterator<Item = Load>,
+    describe: fn(Load) -> String,
     mut out: impl Write,
     mut wait: impl FnMut() -> Duration,
 ) -> io::Result<()> {
@@ -77,13 +83,11 @@ fn climb(
         for _ in 0..UPDATES_PER_READING {
             if let Some(position) = fade.update_climb(load, now, &climb) {
                 let colour = colour_at(position);
-                let gpu = load.gpu.map_or("no reading".to_owned(), percent);
-                let (cpu, memory) = (percent(load.cpu), percent(load.memory));
+                let load = describe(load);
                 let smoothed = percent(fade.smoothed_percent());
                 writeln!(
                     out,
-                    "{colour}  smoothed load {smoothed} of the way to full (latest: CPU {cpu}, \
-                     GPU {gpu}, memory {memory})"
+                    "{colour}  smoothed load {smoothed} of the way to full ({load})"
                 )?;
                 let mut colours = climb.colours(position);
                 for (((label, places), ends), shown) in &mut parts {
@@ -99,6 +103,13 @@ fn climb(
         }
     }
     Ok(())
+}
+
+/// Describes a reading of this PC's load, for the end of a line.
+fn latest(load: Load) -> String {
+    let gpu = load.gpu.map_or("no reading".to_owned(), percent);
+    let (cpu, memory) = (percent(load.cpu), percent(load.memory));
+    format!("latest: CPU {cpu}, GPU {gpu}, memory {memory}")
 }
 
 /// Describes a part's colours by its first and last LEDs along the path, or by one if it's level.
@@ -152,7 +163,7 @@ mod tests {
     use alien_light::{Direction, Load, Point};
     use serde_json::{Value, json};
 
-    use super::{climb, to_json, to_text};
+    use super::{climb, latest, to_json, to_text};
 
     const BUSY: Load = Load {
         cpu: 12.4,
@@ -179,7 +190,7 @@ mod tests {
         out: impl io::Write,
         wait: impl FnMut() -> Duration,
     ) -> io::Result<()> {
-        climb(Vec::new(), None, loads, out, wait)
+        climb(Vec::new(), None, loads, latest, out, wait)
     }
 
     /// What it prints with these parts in a layout, when each wait takes `gap` milliseconds.
@@ -198,7 +209,8 @@ mod tests {
         let gap = Duration::from_millis(gap);
         let mut times = (1..).map(|call| gap.saturating_mul(call));
         let wait = || times.next().unwrap();
-        climb(parts.to_vec(), sweep, loads.iter().copied(), &mut out, wait).unwrap();
+        let loads = loads.iter().copied();
+        climb(parts.to_vec(), sweep, loads, latest, &mut out, wait).unwrap();
         String::from_utf8(out).unwrap()
     }
 

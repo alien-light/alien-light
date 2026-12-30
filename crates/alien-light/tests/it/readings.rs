@@ -2,7 +2,6 @@
 
 use std::{
     io::{BufRead, BufReader},
-    iter,
     process::{Command, Stdio},
     thread,
     time::Duration,
@@ -34,11 +33,16 @@ fn run(server: &FakeServer, extra: &[&str]) -> Command {
 fn first_colours(extra: &[&str]) -> (Vec<[u8; 3]>, String) {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let mut child = run(&server, extra).spawn().unwrap();
-    let changes = iter::repeat_with(|| {
+    let colours = loop {
+        if let Some(colours) = server.changes().into_iter().find_map(|each| each.colours) {
+            break colours;
+        }
+        if child.try_wait().unwrap().is_some() {
+            let errors = child.wait_with_output().unwrap().stderr;
+            panic!("it sent no colour: {}", String::from_utf8_lossy(&errors));
+        }
         thread::sleep(Duration::from_millis(10));
-        server.changes()
-    });
-    let colours = changes.flatten().find_map(|each| each.colours).unwrap();
+    };
     child.kill().unwrap();
     let errors = child.wait_with_output().unwrap().stderr;
     (colours, String::from_utf8(errors).unwrap())
@@ -83,7 +87,8 @@ fn a_dry_run_follows_a_simulated_load_and_says_so() {
     let line = lines.next().unwrap().unwrap();
     child.kill().unwrap();
     let errors = child.wait_with_output().unwrap().stderr;
-    assert!(line.starts_with("#a020ff  smoothed load 50% "), "{line}");
+    let expected = "#a020ff  smoothed load 50% of the way to full (simulated: 50%)";
+    assert_eq!(line, expected);
     assert_eq!(String::from_utf8(errors).unwrap(), NOTE);
     assert_eq!(server.connections(), 0);
 }
@@ -110,5 +115,7 @@ fn a_wrong_command_with_a_simulated_load_says_only_what_is_wrong() {
         assert!(errors.contains(reason), "{extra:?}: {errors}");
         assert!(!errors.contains("simulated"), "{extra:?}: {errors}");
     }
+    // Only the first one gets as far as looking for devices.
+    assert_eq!(server.connections(), 1);
     assert!(server.changes().is_empty());
 }

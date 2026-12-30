@@ -102,8 +102,8 @@ fn follow(
     let mut client = Client::connect(port, PATIENCE).map_err(explain)?;
     let found = client.devices().map_err(explain)?;
     let plan = plan(&found)?;
-    let loads = readings::start(simulated)?;
     let stop = stop_flag()?;
+    let loads = readings::start(simulated)?;
 
     let mut run = Run::new(client, plan, &found, Terminal(Instant::now()), stop);
     let ended = run.until_stopped(loads);
