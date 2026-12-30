@@ -134,8 +134,15 @@ fn a_run_that_starts_before_openrgb_works_once_it_is_there() {
         command.args(["run", "--port", &port.to_string(), "--device", "Fan Hub"]);
         command.stderr(Stdio::piped());
         let (child, said) = waiting(command);
-        let expected = "Alien Light is waiting up to 30 seconds for OpenRGB. Check that it's \
-                        running and its server is on. Press Ctrl+C to stop.\n";
+        // The time to find the port closed counts, and Windows takes about 2 seconds.
+        let left = said.split(' ').find_map(|word| word.parse::<u8>().ok());
+        let left = left.unwrap();
+        assert!((1..=30).contains(&left), "{said}");
+        let unit = if left == 1 { "second" } else { "seconds" };
+        let expected = format!(
+            "Alien Light is waiting up to {left} {unit} for OpenRGB. Check that it's running and \
+             its server is on. Press Ctrl+C to stop.\n"
+        );
         assert_eq!(said, expected);
         (child, port)
     });
