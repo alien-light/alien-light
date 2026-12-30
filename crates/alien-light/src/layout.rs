@@ -95,12 +95,14 @@ enum Side {
 }
 
 /// What a file says, and what's wrong with it.
+#[derive(Clone)]
 pub(crate) struct Layout {
     /// The parts whose LEDs are known, even if something else about them is wrong.
     pub(crate) parts: Vec<Part>,
     pub(crate) mistakes: Vec<Mistake>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Part {
     /// Its place in the file, counted from 1.
     pub(crate) number: usize,
@@ -111,6 +113,7 @@ pub(crate) struct Part {
     pub(crate) places: Vec<Point>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Mistake {
     /// The part's place in the file, or 0 for the layout itself.
     pub(crate) number: usize,

@@ -42,6 +42,7 @@ If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices
 ## What `run` does by itself
 
 - With `--device`, a name covers every device that has it. If one of them can't be used at the start, nothing changes, and the error says why.
+- At the start, it waits up to 30 seconds for OpenRGB and for every device that `--device` or the layout names, and says on stderr what's missing. It changes nothing until they're all there, and then exits with 1 if one still isn't. `--wait` sets the seconds, from 0 to 600, as in `alien-light run --wait 120 --layout pc-layout.toml`, and 0 doesn't wait. It can't go with `--dry-run`. A problem that waiting can't fix, such as another mistake in the layout, ends it at once.
 - If OpenRGB goes away after the start, it tries to connect again every 5 seconds.
 - If OpenRGB's list changes, it reads the list again and finds the named devices.
 - With `--layout`, it finds each device again by the names and locations in the layout. It leaves out one that's gone, no longer has the layout's LEDs, or can't be told apart from another, and carries on with the rest. It takes that one back when it fits again. If devices share a name, messages and counts add the layout's piece of the location, as in `Example Memory (address 0x19)`. They add the whole location if the layout gives no piece, or if two labels would be the same.

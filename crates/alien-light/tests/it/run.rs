@@ -1,16 +1,20 @@
 //! What `alien-light run` does to the devices, through a fake OpenRGB server.
 
-use std::process::{Command, Output, Stdio};
 #[cfg(unix)]
+use std::time::Instant;
 use std::{
-    process::Child,
+    io::{BufRead, BufReader},
+    process::{Child, Command, Output, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
 
-use crate::alien_light;
+use crate::{
+    alien_light,
+    check::{in_file, layout, point, with_openrgb_closed},
+};
 
 #[cfg(unix)]
 const IDLE: Option<[u8; 3]> = Some([0x2a, 0x5c, 0xff]);
@@ -42,7 +46,11 @@ fn device(id: u32, name: &str, mode: (&str, u32), leds: u16) -> Device {
 /// Runs the program until it stops by itself, and returns what it did.
 fn finished(known: Vec<Device>, fault: Fault, names: &[&str]) -> (Output, Vec<Change>) {
     let server = FakeServer::start(known, fault);
-    let output = run(&server, names).output().unwrap();
+    let mut command = run(&server, names);
+    if !names.is_empty() {
+        command.args(["--wait", "0"]);
+    }
+    let output = command.output().unwrap();
     (output, server.changes())
 }
 
@@ -94,6 +102,99 @@ fn a_wrong_name_changes_nothing_and_says_why() {
         errors.contains("OpenRGB hasn't found any devices"),
         "{errors}"
     );
+}
+
+/// Starts the program, and returns it once it says it's waiting, with what it said.
+fn waiting(mut command: Command) -> (Child, String) {
+    let mut child = command.spawn().unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let mut said = String::new();
+    while !said.contains("Press Ctrl+C") {
+        assert_ne!(errors.read_line(&mut said).unwrap(), 0, "{said}");
+    }
+    // It can still say something, so its standard error has to stay open.
+    child.stderr = Some(errors.into_inner());
+    (child, said)
+}
+
+/// Waits for the first colour, then ends the program.
+fn follows(server: &FakeServer, mut child: Child) {
+    while server.changes().len() < 2 {
+        assert!(child.try_wait().unwrap().is_none(), "it should still run");
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_run_that_starts_before_openrgb_works_once_it_is_there() {
+    let (child, port) = with_openrgb_closed(|port| {
+        let mut command = alien_light();
+        command.args(["run", "--port", &port.to_string(), "--device", "Fan Hub"]);
+        command.stderr(Stdio::piped());
+        let (child, said) = waiting(command);
+        // The time to find the port closed counts, and Windows takes about 2 seconds.
+        let left = said.split(' ').find_map(|word| word.parse::<u8>().ok());
+        let left = left.unwrap();
+        assert!((1..=30).contains(&left), "{said}");
+        let unit = if left == 1 { "second" } else { "seconds" };
+        let expected = format!(
+            "Alien Light is waiting up to {left} {unit} for OpenRGB. Check that it's running and \
+             its server is on. Press Ctrl+C to stop.\n"
+        );
+        assert_eq!(said, expected);
+        (child, port)
+    });
+    let server = FakeServer::start_at(port, sample_devices(), Fault::None);
+    follows(&server, child);
+}
+
+#[test]
+fn a_layout_waits_for_its_device_and_sends_nothing_before() {
+    let server = FakeServer::start(vec![device(9, "Other", ("Direct", 1), 3)], Fault::None);
+    let file = layout(&[
+        point("a", "Fan Hub", "Inner ring", "[0, 3]"),
+        point("b", "Fan Hub", "Inner ring", "[4, 7]"),
+    ]);
+    in_file("wait", file, |file| {
+        let mut command = run(&server, &[]);
+        command.arg("--layout").arg(file);
+        let (child, said) = waiting(command);
+        assert!(said.contains("to find:\n  Fan Hub\nPress"), "{said}");
+        assert!(server.changes().is_empty());
+        server.set_devices(sample_devices());
+        follows(&server, child);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_a_wait_with_nothing_sent() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let (mut child, _) = waiting(run(&server, &["Fan Hub", "Later"]));
+    let started = Instant::now();
+    let mut kill = Command::new("kill");
+    let sent = kill.args(["-s", "INT", &child.id().to_string()]).status();
+    assert!(sent.unwrap().success());
+    child.wait().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(server.changes().is_empty());
+}
+
+#[test]
+fn a_wrong_wait_is_refused() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    for (names, extra) in [
+        (&["Fan Hub"][..], &["--wait", "601"][..]),
+        (&["Fan Hub"], &["--wait", "1.5"]),
+        (&[], &["--wait", "5"]),
+        (&[], &["--wait", "5", "--dry-run", "--layout", "none"]),
+    ] {
+        let output = run(&server, names).args(extra).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{extra:?}");
+    }
+    assert_eq!(server.connections(), 0);
 }
 
 #[test]

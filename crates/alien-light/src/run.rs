@@ -7,6 +7,7 @@
 
 use std::{
     collections::BTreeSet,
+    error, fmt,
     io::{self, Write},
     mem,
     path::Path,
@@ -24,7 +25,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     check::against,
-    devices::{NONE_FOUND, PATIENCE, explain},
+    devices::{NONE_FOUND, PATIENCE, advice, explain},
     layout::{self, Part},
     load::UPDATES_PER_READING,
     readings::{self, SimulatedLoad},
@@ -57,6 +58,8 @@ const ASLEEP: Duration = Duration::from_secs(2);
 /// How long after waking to set the devices up a second time. A device can still be waking the
 /// first time, and OpenRGB can load a profile of its own.
 const AWAKE: Duration = Duration::from_secs(10);
+/// The shortest time between two looks for a device while [`wait_until_ready`] waits.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The most places to remember that belong to other devices with a follower's name. It's as many
 /// devices as the client accepts in one list.
 const MAX_OTHERS: usize = 1024;
@@ -65,11 +68,14 @@ const MAX_OTHERS: usize = 1024;
 /// colour updates each one got. It's this PC's load, unless there's a simulated one.
 pub(crate) fn run(
     port: u16,
+    wait: Duration,
     names: &[&String],
     simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
-    follow(port, simulated, out, |found| {
+    // Without a name, there's nothing to wait for.
+    let wait = names.first().map_or(Duration::ZERO, |_| wait);
+    follow(port, wait, simulated, out, |found, _| {
         Ok(Plan::named(&choose(found, names)?))
     })
 }
@@ -78,40 +84,143 @@ pub(crate) fn run(
 /// through them. A mistake in the layout is an error, and then nothing is sent.
 pub(crate) fn climb(
     port: u16,
+    wait: Duration,
     path: &Path,
     sweep: Option<Direction>,
     simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
     let layout = layout::read(path)?;
-    follow(port, simulated, out, |found| {
-        if found.is_empty() {
-            bail!(NONE_FOUND);
-        }
-        Plan::laid_out(against(layout, found)?, sweep, found)
+    follow(port, wait, simulated, out, |found, none| {
+        let parts = against(layout.clone(), found, none)?;
+        Plan::laid_out(parts, sweep, found)
     })
 }
 
-/// Follows the load with what `plan` makes of the devices OpenRGB has found.
+/// Follows the load with what `plan` makes of the devices OpenRGB has found, as
+/// [`wait_until_ready`] does with its `check`.
 fn follow(
     port: u16,
+    wait: Duration,
     simulated: Option<SimulatedLoad>,
     mut out: impl Write,
-    plan: impl FnOnce(&[Device]) -> Result<Plan>,
+    plan: impl Fn(&[Device], &str) -> Result<Plan>,
 ) -> Result<io::Result<()>> {
-    let mut client = Client::connect(port, PATIENCE).map_err(explain)?;
-    let found = client.devices().map_err(explain)?;
-    let plan = plan(&found)?;
+    // Until the end of the wait, Ctrl+C isn't handled, so it ends the program at once.
+    let mut outside = Terminal(Instant::now());
+    let (client, found, plan) = wait_until_ready(port, wait, &mut outside, plan)?;
     let stop = stop_flag()?;
     let loads = readings::start(simulated)?;
 
-    let mut run = Run::new(client, plan, &found, Terminal(Instant::now()), stop);
+    let mut run = Run::new(client, plan, &found, outside, stop);
     let ended = run.until_stopped(loads);
     let printed = out
         .write_all(run.counts().as_bytes())
         .and_then(|()| out.flush());
     ended.map_err(explain)?;
     Ok(printed)
+}
+
+/// Devices that OpenRGB doesn't list yet, when nothing else is wrong. It reads as `text`.
+#[derive(Debug)]
+pub(crate) struct Missing {
+    devices: String,
+    text: String,
+}
+
+impl Missing {
+    /// Names each of `devices` once. The names have to be safe to print.
+    pub(crate) fn new(devices: impl Iterator<Item = String>, text: String) -> Self {
+        let devices: Vec<_> = devices.collect::<BTreeSet<_>>().into_iter().collect();
+        let devices = devices.join("\n  ");
+        Self { devices, text }
+    }
+}
+
+impl fmt::Display for Missing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl error::Error for Missing {}
+
+/// Connects and lists the devices, until `check` finds nothing missing or `limit` has passed. It
+/// changes nothing. `check` gets the devices, and why there are none, for when there aren't.
+///
+/// Only a [`Missing`] device and an OpenRGB that isn't there are worth waiting for. Once it's
+/// waiting, OpenRGB can restart, so then a connection that fails or is slow is too.
+fn wait_until_ready<T>(
+    port: u16,
+    limit: Duration,
+    outside: &mut impl Outside,
+    check: impl Fn(&[Device], &str) -> Result<T>,
+) -> Result<(Client, Vec<Device>, T)> {
+    let end = outside.now().saturating_add(limit);
+    let mut connected: Option<Client> = None;
+    // The devices that it last said are missing, or nothing for OpenRGB itself.
+    let mut said: Option<String> = None;
+    loop {
+        let client = connected.take();
+        let client = client.map_or_else(|| Client::connect(port, PATIENCE), Ok);
+        let listed = client.and_then(|mut client| Ok((client.devices()?, client)));
+        let (error, missing) = match listed {
+            Ok((found, client)) => match check(&found, NONE_FOUND) {
+                Ok(checked) => return Ok((client, found, checked)),
+                Err(error) => {
+                    connected = Some(client);
+                    let missing = error.downcast::<Missing>()?;
+                    let devices = missing.devices.clone();
+                    (missing.into(), devices)
+                }
+            },
+            Err(error) => {
+                match error.kind() {
+                    ErrorKind::NotRunning => {}
+                    ErrorKind::Disconnected | ErrorKind::Timeout if said.is_some() => {}
+                    _ => return Err(explain(error)),
+                }
+                // A mistake that shows without OpenRGB ends this now.
+                if let Err(other) = check(&[], advice(&error)) {
+                    other.downcast::<Missing>()?;
+                }
+                (explain(error), String::new())
+            }
+        };
+        let looked = outside.now();
+        let left = end.saturating_sub(looked);
+        if left.is_zero() {
+            return Err(error);
+        }
+        if said.as_ref() != Some(&missing) {
+            outside.say(&waiting_for(&missing, left));
+            said = Some(missing);
+        }
+        // When the time is up, it looks once more, even without news of a change.
+        let next = looked.saturating_add(LOOK_AGAIN);
+        let mut changed = connected.is_none();
+        while outside.now() < end && !(changed && outside.now() >= next) {
+            if let Err(error) = outside.pause(connected.as_mut()) {
+                changed = true;
+                // Anything else means the connection is no use, so the next look makes another.
+                if error.kind() != ErrorKind::ListChanged {
+                    connected = None;
+                }
+            }
+        }
+    }
+}
+
+/// Says what `run` is waiting for, which is OpenRGB itself if no device is `missing`.
+fn waiting_for(missing: &str, left: Duration) -> String {
+    let seconds = left.as_secs_f32().ceil();
+    let unit = if seconds > 1.0 { "seconds" } else { "second" };
+    let what = if missing.is_empty() {
+        ". Check that it's running and its server is on. ".to_owned()
+    } else {
+        format!(" to find:\n  {missing}\n")
+    };
+    format!("Alien Light is waiting up to {seconds} {unit} for OpenRGB{what}Press Ctrl+C to stop.")
 }
 
 /// Returns a flag that's set when someone stops the program. It can be made only once.
@@ -156,43 +265,60 @@ pub(crate) fn find<'a>(found: &'a [Device], name: &str) -> Vec<&'a Device> {
     found.iter().filter(|each| each.name == name).collect()
 }
 
-/// Lists the names of the devices found, for the end of an error.
-fn list_names(found: &[Device]) -> String {
-    let names = found.iter().map(|device| clean(&device.name));
+/// Names a device, with its location or a piece of it if that's given.
+pub(crate) fn name_at(name: &str, location: Option<&str>) -> String {
+    let name = clean(name);
+    location.map_or(name.clone(), |at| format!("{name} ({})", clean(at)))
+}
+
+/// Lists the names of the devices found, for the end of an error, and their locations if
+/// `by_location`.
+pub(crate) fn list_names(found: &[Device], by_location: bool) -> String {
+    let names = found.iter().map(|device| {
+        let location = by_location.then_some(&*device.location);
+        name_at(&device.name, location)
+    });
     format!(
         "OpenRGB has found:\n  {}",
         names.collect::<Vec<_>>().join("\n  ")
     )
 }
 
-/// What to say when no device has this name, where `so` says what that stopped, if anything.
-pub(crate) fn no_such_device(found: &[Device], name: &str, so: &str) -> String {
+/// What to say when no device has this name, where `so` says what that stopped, if anything. A
+/// list of the names comes after it.
+pub(crate) fn no_such_device(name: &str, so: &str) -> String {
     format!(
-        "No device is named {}{so}. Use a name exactly as it's listed. {}",
-        clean(name),
-        list_names(found)
+        "No device is named {}{so}. Use a name exactly as it's listed.",
+        clean(name)
     )
 }
 
-/// Finds every device with each name, and checks that they can all be used.
+/// Finds every device with each name, and checks that they can all be used. The error is
+/// [`Missing`] if missing devices are all that's wrong.
 fn choose(found: &[Device], names: &[&String]) -> Result<Vec<Device>> {
     if found.is_empty() {
-        bail!(NONE_FOUND);
+        let names = names.iter().map(|name| clean(name));
+        bail!(Missing::new(names, NONE_FOUND.to_owned()));
     }
     if names.is_empty() {
         bail!(
             "No device is named, so nothing has changed. Name each one to change with --device. {}",
-            list_names(found)
+            list_names(found, false)
         );
     }
     let mut chosen: Vec<Device> = Vec::new();
+    let mut missing = Vec::new();
     for name in names {
         if chosen.iter().any(|other| other.name == **name) {
             continue;
         }
         let matching = find(found, name);
         if matching.is_empty() {
-            bail!(no_such_device(found, name, ", so nothing has changed"));
+            let name = clean(name);
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+            continue;
         }
         let name = clean(name);
         let (which, it) = match matching.len() {
@@ -215,6 +341,11 @@ fn choose(found: &[Device], names: &[&String]) -> Result<Vec<Device>> {
                 ),
             }
         }
+    }
+    if !missing.is_empty() {
+        let text = no_such_device(&missing.join(" or "), ", so nothing has changed");
+        let text = format!("{text} {}", list_names(found, false));
+        bail!(Missing::new(missing.into_iter(), text));
     }
     Ok(chosen)
 }
@@ -803,7 +934,7 @@ impl Follower {
     }
 
     fn label_with(&self, location: &str) -> String {
-        format!("{} ({})", clean(&self.name), clean(location))
+        name_at(&self.name, Some(location))
     }
 
     /// Works out what each of the device's LEDs shows, or returns `None` if a part doesn't fit it.
@@ -942,7 +1073,7 @@ mod tests {
         Change, Device, FakeServer, Fault, Zone, message, sample_devices,
     };
 
-    use super::{Outside, PATIENCE, Plan, QUICK, Run, choose};
+    use super::{Outside, PATIENCE, Plan, QUICK, Run, choose, wait_until_ready};
     use crate::{
         identify::ASKER,
         layout::Part,
@@ -974,6 +1105,20 @@ mod tests {
     }
 
     impl Stage {
+        fn new(server: FakeServer, events: &[Event], by_layout: bool) -> Self {
+            Self {
+                server,
+                now: Duration::ZERO,
+                clock: SystemTime::now(),
+                quick: QUICK,
+                stop: Arc::default(),
+                events: events.to_vec(),
+                sent: Vec::new(),
+                said: Vec::new(),
+                by_layout,
+            }
+        }
+
         fn milliseconds(&self) -> u64 {
             self.now.as_millis().try_into().unwrap()
         }
@@ -1086,17 +1231,7 @@ mod tests {
         let mut client = Client::connect(server.port(), Duration::from_secs(10)).unwrap();
         let found = client.devices().unwrap();
         let plan = plan(&found);
-        let mut stage = Stage {
-            server,
-            now: Duration::ZERO,
-            clock: SystemTime::now(),
-            quick: QUICK,
-            stop: Arc::default(),
-            events: events.to_vec(),
-            sent: Vec::new(),
-            said: Vec::new(),
-            by_layout,
-        };
+        let mut stage = Stage::new(server, events, by_layout);
         thread::sleep(stage.play_events());
         let stop = Arc::clone(&stage.stop);
         let mut run = Run::new(client, plan, &found, stage, stop);
@@ -1109,6 +1244,79 @@ mod tests {
         run.outside.note();
         let counts = run.counts();
         (ended.map_err(|error| error.kind()), run.outside, counts)
+    }
+
+    /// Waits up to 30 made-up seconds for the devices One and Two to join `known`. Returns the
+    /// error, if there is one, and what happened.
+    fn wait_for(known: Vec<Device>, events: &[Event]) -> (Option<String>, Stage) {
+        let mut stage = Stage::new(FakeServer::start(known, Fault::None), events, false);
+        let names = ["One", "Two"].map(str::to_owned);
+        let ready = wait_until_ready(
+            stage.server.port(),
+            Duration::from_secs(30),
+            &mut stage,
+            |found, _| choose(found, &names.each_ref()),
+        );
+        // This closes the connection, which the server waits for.
+        let error = ready.map(drop).err().map(|error| error.to_string());
+        assert!(stage.server.changes().is_empty());
+        (error, stage)
+    }
+
+    #[test]
+    fn a_wait_ends_when_the_last_device_turns_up() {
+        let one: Event = (3_000, |stage| stage.server.set_devices(list(&[(1, "One")])));
+        let both: Event = (9_000, |stage| {
+            stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
+        });
+        let (error, stage) = wait_for(Vec::new(), &[one, both]);
+        assert_eq!(error, None);
+        assert!((9_000..=10_000).contains(&stage.milliseconds()));
+        let says = |seconds, names| {
+            format!(
+                "Alien Light is waiting up to {seconds} seconds for OpenRGB to find:\n  {names}\n\
+                 Press Ctrl+C to stop."
+            )
+        };
+        assert_eq!(stage.said, [says(30, "One\n  Two"), says(27, "Two")]);
+    }
+
+    #[test]
+    fn a_wait_that_runs_out_names_what_is_missing() {
+        // News of the same list isn't worth saying again.
+        let same: Event = (5_000, |stage| {
+            stage.server.set_devices(list(&[(3, "Other")]));
+        });
+        let (error, stage) = wait_for(list(&[(3, "Other")]), &[same]);
+        let expected = "No device is named One or Two, so nothing has changed. Use a name exactly \
+                        as it's listed. OpenRGB has found:\n  Other";
+        assert_eq!(error.as_deref(), Some(expected));
+        assert_eq!(stage.milliseconds(), 30_000);
+        assert_eq!(stage.said.len(), 1, "{:?}", stage.said);
+    }
+
+    #[test]
+    fn a_wait_goes_on_through_a_restart_and_asks_about_once_a_second() {
+        let away: Event = (2_000, |stage| stage.server.go_away());
+        let back: Event = (12_000, |stage| {
+            stage.server.come_back(list(&[(1, "One"), (2, "Two")]));
+        });
+        let (error, stage) = wait_for(list(&[(1, "One")]), &[away, back]);
+        assert_eq!(error, None);
+        assert!((12_000..=13_000).contains(&stage.milliseconds()));
+        let connections = stage.server.connections();
+        assert!((8..=12).contains(&connections), "{connections}");
+        assert!(stage.said[1].contains("Check that it's running"));
+        assert_eq!(stage.said.len(), 2, "{:?}", stage.said);
+    }
+
+    #[test]
+    fn a_problem_that_waiting_cannot_fix_ends_at_once() {
+        let mut known = list(&[(2, "Two")]);
+        known[0].leds = 0;
+        let (error, stage) = wait_for(known, &[]);
+        assert!(error.unwrap().starts_with("Two has no LEDs"));
+        assert_eq!((stage.milliseconds(), stage.said.len()), (0, 0));
     }
 
     /// Each time in `sent` that a device got its mode, and then its colour in the same turn.

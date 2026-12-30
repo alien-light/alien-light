@@ -29,12 +29,13 @@ use std::{
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
+    time::Duration,
 };
 
 use alien_light::Direction;
 use anyhow::{Context, Result, bail};
 use clap::{
-    Arg, ArgAction, ArgMatches, Command, ValueHint,
+    Arg, ArgAction, ArgGroup, ArgMatches, Command, ValueHint,
     builder::{PossibleValuesParser, TypedValueParser},
     value_parser,
 };
@@ -101,12 +102,15 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
             let port = arguments
                 .get_one("port")
                 .context("--port should have a default")?;
+            let wait = *arguments
+                .get_one("wait")
+                .context("--wait should have a default")?;
             if let Some(file) = layout {
-                return printed(run::climb(*port, file, sweep, simulated, out)?);
+                return printed(run::climb(*port, wait, file, sweep, simulated, out)?);
             }
             let names = arguments.get_many("device").unwrap_or_default();
             let names: Vec<&String> = names.collect();
-            return printed(run::run(*port, &names, simulated, out)?);
+            return printed(run::run(*port, wait, &names, simulated, out)?);
         }
         Some(("identify", arguments)) => {
             let port = arguments
@@ -209,9 +213,20 @@ fn cli() -> Command {
             "Follow a simulated load instead of this PC's, to try things out: a whole number from \
              0 to 100, `rise`, `jump`, or `blips`",
         );
+    let seconds = value_parser!(u16).range(..=600);
+    let wait = Arg::new("wait")
+        .long("wait")
+        .value_name("SECONDS")
+        .value_parser(seconds.map(|seconds| Duration::from_secs(seconds.into())))
+        .default_value("30")
+        .requires("lights")
+        .conflicts_with("dry-run")
+        .help("How long to wait at the start for OpenRGB and the devices, from 0 to 600 seconds");
+    let lights = ArgGroup::new("lights").args(["device", "layout"]);
     let run = Command::new("run")
         .about("Make the devices you name, or the ones in a layout, follow the load until you press Ctrl+C")
-        .args([device, layout, sweep, simulated, port.clone(), dry_run]);
+        .args([device, layout, sweep, simulated, wait, port.clone(), dry_run])
+        .group(lights);
     let one_device = Arg::new("device")
         .long("device")
         .value_name("NAME")

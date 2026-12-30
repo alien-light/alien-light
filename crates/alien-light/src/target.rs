@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 
 use crate::{
     devices::NONE_FOUND,
-    run::{Problem, check, find, no_such_device},
+    run::{Problem, check, find, list_names, no_such_device},
     untrusted::clean,
 };
 
@@ -22,6 +22,7 @@ pub(crate) struct Asker {
 }
 
 /// Some LEDs of one device, as someone asked for them.
+#[derive(Clone)]
 pub(crate) struct Target {
     /// Who asked, which decides how a mistake is worded.
     pub(crate) asker: &'static Asker,
@@ -65,7 +66,8 @@ impl Target {
         }
         let named = find(found, &self.device);
         if named.is_empty() {
-            bail!(no_such_device(found, &self.device, self.asker.so));
+            let missing = no_such_device(&self.device, self.asker.so);
+            bail!("{missing} {}", list_names(found, false));
         }
         let fitting = self.fitting(found);
         if let [device] = fitting[..] {

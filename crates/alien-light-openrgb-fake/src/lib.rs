@@ -122,7 +122,19 @@ impl FakeServer {
     /// message it doesn't allow.
     #[must_use]
     pub fn start(devices: Vec<Device>, fault: Fault) -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port should be free");
+        Self::start_at(0, devices, fault)
+    }
+
+    /// Does what [`FakeServer::start`] does at this port, for a client that's already looking
+    /// there. The system picks one for 0.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the port isn't free, and for the same reasons as [`FakeServer::start`].
+    #[must_use]
+    pub fn start_at(port: u16, devices: Vec<Device>, fault: Fault) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+        let listener = listener.expect("the port should be free");
         let listener = Arc::new(listener);
         let port = listener
             .local_addr()
