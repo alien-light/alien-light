@@ -57,8 +57,8 @@ Follow [the Rust testing opinion](https://github.com/awesome-humans/rust/blob/ma
 
 A test that has never failed proves nothing. Both rules come from [the .NET testing opinion](https://awesome-humans.net/dotnet/opinions/testing/#seeing-tests-fail).
 
-- **See each test fail on its assertion before you trust it.** Break the code it tests, once for each assertion, and check that it fails at that assertion's line. Then put the code back, and see it pass. Writing the test first isn't enough, because one that fails only since a function doesn't exist yet can pass whatever that function does.
-- **Review a passing suite as the devil's advocate.** Write the simplest wrong code that still passes every test, then add a case that catches it. Look for a value that no test varies. The tests of `run --layout` once lit only the first zone of a device, so they passed code that ignored where a zone starts, and lit the wrong LEDs. Check the value in the middle of a round trip too, because two mistakes can cancel out.
+- **See each test fail on its assertion before you trust it.** Break the code it tests, once for each assertion, and check that it fails at that assertion's line. Then put the code back, and see it pass. Writing the test first isn't enough, because one that fails only since a function doesn't exist yet can pass whatever that function does. This is for a new or changed check, not a reworded message.
+- **Review a passing suite as the devil's advocate.** Write the simplest wrong code that still passes every test, then add a case that catches it. Look for a value that no test varies. The tests of `run --layout` once lit only the first zone of a device, so code that ignored where a zone starts would have lit the wrong LEDs, and every test still passed. Check the value in the middle of a round trip too, because two mistakes can cancel out.
 
 Broken code could reach real lights, so break it safely:
 
