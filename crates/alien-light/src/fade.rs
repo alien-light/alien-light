@@ -4,7 +4,7 @@
 
 use std::{collections::VecDeque, time::Duration};
 
-use crate::{Colour, Load, colour_at, position};
+use crate::{Climb, Colour, Load, colour_at, position};
 
 /// The shortest time between two updates, which allows at most 5 a second.
 ///
@@ -74,20 +74,43 @@ impl Fade {
     /// catches up.
     #[must_use]
     pub fn update(&mut self, load: Load, now: Duration) -> Option<Colour> {
+        let same = |a, b| colour_at(a) == colour_at(b);
+        self.advance(load, now, same).map(colour_at)
+    }
+
+    /// Does what [`Fade::update`] does for LEDs that each have their own colour, and returns the
+    /// position on the line of colours to give [`Climb::colours`] and [`colour_at`].
+    ///
+    /// An LED's colour moves faster than the whole load's. So a fade goes on until the whole
+    /// load's colour and every LED's are exactly the smoothed load's.
+    #[must_use]
+    pub fn update_climb(&mut self, load: Load, now: Duration, climb: &Climb) -> Option<f32> {
+        let same = |a, b| colour_at(a) == colour_at(b) && climb.colours(a).eq(climb.colours(b));
+        self.advance(load, now, same)
+    }
+
+    /// Returns the position to show now, if it's time for an update. `same` says whether two
+    /// positions look the same, which is what ends a fade.
+    fn advance(
+        &mut self,
+        load: Load,
+        now: Duration,
+        same: impl Fn(f32, f32) -> bool,
+    ) -> Option<f32> {
         self.smoothing.add(load, now);
         let target = self.smoothing.reached_by(0.5);
         self.target = target;
         let Some(shown) = self.shown else {
             self.shown = Some(target);
             self.moved_at = now;
-            return Some(colour_at(target));
+            return Some(target);
         };
         // Enough of the recent loads are at least `low`, and enough are at most `high`.
         let low = self.smoothing.reached_by(1.0 - AGREEMENT);
         let high = self.smoothing.reached_by(AGREEMENT);
         let far = low - shown >= LEAST_CHANGE || shown - high >= LEAST_CHANGE;
         let worth_it = self.moving || far || low >= 1.0 || high <= 0.0;
-        if !worth_it || colour_at(shown) == colour_at(target) {
+        if !worth_it || same(shown, target) {
             self.moving = false;
             return None;
         }
@@ -104,8 +127,8 @@ impl Fade {
         let next = target.clamp(shown - step, shown + step);
         self.shown = Some(next);
         self.moved_at = now;
-        self.moving = colour_at(next) != colour_at(target);
-        Some(colour_at(next))
+        self.moving = !same(next, target);
+        Some(next)
     }
 }
 
@@ -177,7 +200,7 @@ mod tests {
     use std::time::Duration;
 
     use super::Fade;
-    use crate::{BUSY, Colour, FULL, IDLE, Load, load_colour, position};
+    use crate::{BUSY, Climb, Colour, FULL, IDLE, Load, colour_at, load_colour, position};
 
     /// An update, and the millisecond it came at.
     type Update = (u64, Colour);
@@ -444,6 +467,26 @@ mod tests {
             // The fade starts at once, with no wait for the smoothing.
             assert_eq!(updates[0].0, 9_200);
             assert_eq!(updates.last().unwrap().1, load_colour(after));
+        }
+    }
+
+    #[test]
+    fn only_a_climb_goes_on_until_every_led_is_exact() {
+        let climb = Climb::new(&[0.0, 30.0, 90.0].map(|z| [0.0, 0.0, z]));
+        for (from, to, end) in [(0.0, 100.0, FULL), (100.0, 0.0, IDLE)] {
+            let (mut whole, mut each) = (Fade::default(), Fade::default());
+            // Nine steps of 0.111 leave the whole load's colour exact. An LED is still one short.
+            let updates = play(&mut whole, cpu(from), 0..1).len()
+                + play(&mut whole, cpu(to), (222..12_000).step_by(222)).len();
+            let climbed = (0..12_000).step_by(222).filter_map(|time| {
+                let load = cpu(if time == 0 { from } else { to });
+                let position = each.update_climb(load, Duration::from_millis(time), &climb)?;
+                Some(climb.colours(position).collect::<Vec<_>>())
+            });
+            let climbed: Vec<_> = climbed.collect();
+            assert_eq!((updates, whole.shown.map(colour_at)), (10, Some(end)));
+            assert_ne!(climbed[9], [end; 3]);
+            assert_eq!(climbed[10..], [[end; 3]], "{from} to {to}");
         }
     }
 }

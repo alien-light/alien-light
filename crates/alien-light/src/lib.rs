@@ -3,11 +3,13 @@
 //! It only does sums. The caller reads the hardware and the clock, and sends the colour to the
 //! lights.
 
+mod climb;
 mod fade;
 mod place;
 
 use std::fmt;
 
+pub use climb::{Climb, ends};
 pub use fade::{Fade, UPDATE_GAP};
 pub use place::{Facing, Point, Shape};
 

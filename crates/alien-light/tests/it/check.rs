@@ -12,7 +12,7 @@ use alien_light_openrgb_fake::{FakeServer, Fault};
 use crate::{alien_light, identify::list, printed};
 
 /// Runs `alien-light check`. It always names a port, because the default could reach a real OpenRGB.
-fn check_file(port: u16, file: &Path) -> Output {
+pub(crate) fn check_file(port: u16, file: &Path) -> Output {
     let mut command = alien_light();
     command.args(["check", "--port", &port.to_string()]);
     command.arg(file).output().unwrap()
@@ -20,17 +20,26 @@ fn check_file(port: u16, file: &Path) -> Output {
 
 /// Checks a file with this in it, where `test` keeps its name apart from other tests' files.
 fn check(port: u16, test: &str, contents: impl AsRef<[u8]>) -> Output {
+    in_file(test, contents, |file| check_file(port, file))
+}
+
+/// Runs with a file that has this in it, then removes it.
+pub(crate) fn in_file<T>(
+    test: &str,
+    contents: impl AsRef<[u8]>,
+    run: impl FnOnce(&Path) -> T,
+) -> T {
     // Cargo's folder for these tests is inside the project, not one that every user can write to.
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let file = folder.join(format!("{}-{test}.toml", process::id()));
     fs::write(&file, contents).unwrap();
-    let output = check_file(port, &file);
+    let output = run(&file);
     fs::remove_file(&file).unwrap();
     output
 }
 
 #[track_caller]
-fn error(output: Output) -> String {
+pub(crate) fn error(output: Output) -> String {
     let errors = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1), "{errors}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
@@ -38,7 +47,7 @@ fn error(output: Output) -> String {
 }
 
 /// Runs with a port that nothing can listen at, because the near end of a connection holds it.
-fn with_openrgb_closed<T>(run: impl FnOnce(u16) -> T) -> T {
+pub(crate) fn with_openrgb_closed<T>(run: impl FnOnce(u16) -> T) -> T {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     run(held.local_addr().unwrap().port())
@@ -63,18 +72,18 @@ fn server() -> FakeServer {
 }
 
 /// A part with these other fields.
-fn part(name: &str, device: &str, zone: &str, rest: &str) -> String {
+pub(crate) fn part(name: &str, device: &str, zone: &str, rest: &str) -> String {
     format!("[[part]]\nname = '{name}'\ndevice = '{device}'\nzone = '{zone}'\n{rest}\n")
 }
 
 /// A part whose LEDs are at one point.
-fn point(name: &str, device: &str, zone: &str, leds: &str) -> String {
+pub(crate) fn point(name: &str, device: &str, zone: &str, leds: &str) -> String {
     let rest = format!("leds = {leds}\npoint = [1, 1, 1]");
     part(name, device, zone, &rest)
 }
 
 /// A layout with these parts, that's 100 wide, 50 deep, and 200 high.
-fn layout(parts: &[String]) -> String {
+pub(crate) fn layout(parts: &[String]) -> String {
     format!("size = [100, 50, 200]\n{}", parts.concat())
 }
 

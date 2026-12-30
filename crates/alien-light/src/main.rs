@@ -31,7 +31,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, error::ErrorKind, value_parser};
 use target::{Leds, Target};
 
 /// The port OpenRGB's server uses unless someone changes it.
@@ -80,8 +80,16 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
         Some(("load", arguments)) => load::once(arguments.get_flag("json"))?,
         Some(("run", arguments)) => {
             let out = io::stdout().lock();
+            let layout = arguments.get_one::<PathBuf>("layout");
             if arguments.get_flag("dry-run") {
-                return printed(load::dry_run(out)?);
+                let parts = layout.map(|file| check::alone(file)).transpose()?;
+                return printed(load::dry_run(&parts.unwrap_or_default(), out)?);
+            }
+            if layout.is_some() {
+                let advice = "only the dry run works with a layout so far. Add --dry-run";
+                cli()
+                    .error(ErrorKind::MissingRequiredArgument, advice)
+                    .exit();
             }
             let port = arguments
                 .get_one("port")
@@ -146,9 +154,20 @@ fn cli() -> Command {
             "Change every device that has this name, written exactly as in `alien-light devices`. \
              Repeat it for more names",
         );
+    let layout = Arg::new("layout")
+        .long("layout")
+        .value_name("FILE")
+        .conflicts_with("device")
+        .value_parser(value_parser!(PathBuf))
+        // For the reason that `check` has below.
+        .value_hint(ValueHint::Other)
+        .help(
+            "Make the load climb from the lowest LEDs in this layout to the highest. It only works \
+             with --dry-run so far",
+        );
     let run = Command::new("run")
         .about("Make the devices you name follow the load, until you press Ctrl+C")
-        .args([device, port.clone(), dry_run]);
+        .args([device, layout, port.clone(), dry_run]);
     let one_device = Arg::new("device")
         .long("device")
         .value_name("NAME")

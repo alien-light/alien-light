@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 
 use crate::{
     devices::{NONE_FOUND, PATIENCE, advice},
-    layout::{self, Mistake, Part},
+    layout::{self, Layout, Mistake, Part},
     untrusted::clean,
 };
 
@@ -21,23 +21,28 @@ pub(crate) struct Report {
     pub(crate) compared: bool,
 }
 
-/// Checks a file, and compares it with the devices if OpenRGB lists any. A mistake is an error.
-pub(crate) fn run(path: &Path, port: u16) -> Result<Report> {
-    let layout::Layout {
+/// Reads a file's parts without OpenRGB. A mistake that shows without it is an error.
+pub(crate) fn alone(path: &Path) -> Result<Vec<Part>> {
+    without_mistakes(layout::read(path)?, None, None)
+}
+
+/// Returns the parts if there are no mistakes in the file, between its parts, or against the
+/// devices in `found`. `unchecked` says why there are none, for the error.
+fn without_mistakes(
+    layout: Layout,
+    found: Option<&[Device]>,
+    unchecked: Option<&str>,
+) -> Result<Vec<Part>> {
+    let Layout {
         parts,
         mut mistakes,
-    } = layout::read(path)?;
-    let (found, unchecked) = match alien_light_openrgb::devices(port, PATIENCE) {
-        Ok(found) if found.is_empty() => (found, Some(NONE_FOUND)),
-        Ok(found) => (found, None),
-        Err(error) => (Vec::new(), Some(advice(&error))),
-    };
+    } = layout;
     let mut checked: Vec<(&Part, Option<&Device>)> = Vec::new();
     for part in &parts {
-        let device = part.target.find(&found);
+        let device = part.target.find(found.unwrap_or_default());
         let problem = match &device {
             // Without a list, every device would look wrong.
-            _ if unchecked.is_some() => None,
+            _ if found.is_none() => None,
             Ok(device) => part
                 .target
                 .first_led(device)
@@ -60,6 +65,18 @@ pub(crate) fn run(path: &Path, port: u16) -> Result<Report> {
     if !mistakes.is_empty() {
         bail!(list(&mistakes, unchecked)?);
     }
+    Ok(parts)
+}
+
+/// Checks a file, and compares it with the devices if OpenRGB lists any. A mistake is an error.
+pub(crate) fn run(path: &Path, port: u16) -> Result<Report> {
+    let layout = layout::read(path)?;
+    let (found, unchecked) = match alien_light_openrgb::devices(port, PATIENCE) {
+        Ok(found) if found.is_empty() => (None, Some(NONE_FOUND)),
+        Ok(found) => (Some(found), None),
+        Err(error) => (None, Some(advice(&error))),
+    };
+    let parts = without_mistakes(layout, found.as_deref(), unchecked)?;
     let leds = parts.iter().map(|part| {
         let leds = part.target.leds;
         u64::from(leds.last.saturating_sub(leds.first)).saturating_add(1)

@@ -308,7 +308,9 @@ fn a_slow_or_broken_server_offers_nothing_soon() {
 #[test]
 fn a_file_name_is_not_offered_because_some_shells_would_not_quote_it() {
     for shell in ["fish", "bash", "zsh", "powershell"] {
-        let offered = offered(shell, &["check", "Car"]);
-        assert!(offered.is_empty(), "{shell}: {offered:?}");
+        for words in [&["check", "Car"][..], &["run", "--layout", "Car"]] {
+            let offered = offered(shell, words);
+            assert!(offered.is_empty(), "{shell}: {offered:?}");
+        }
     }
 }
