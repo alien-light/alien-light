@@ -67,16 +67,7 @@ impl Target {
         if named.is_empty() {
             bail!(no_such_device(found, &self.device, self.asker.so));
         }
-        let mut fitting = named.clone();
-        if let Some(piece) = &self.location {
-            // Go by what `alien-light devices` shows. A whole location comes first, because it can
-            // also be a piece of another, as `/dev/hidraw1` is of `/dev/hidraw10`.
-            fitting.retain(|device| clean(&device.location) == *piece);
-            if fitting.is_empty() {
-                fitting.clone_from(&named);
-                fitting.retain(|device| clean(&device.location).contains(piece));
-            }
-        }
+        let fitting = self.fitting(found);
         if let [device] = fitting[..] {
             return Ok(device);
         }
@@ -99,6 +90,23 @@ impl Target {
                  piece that only one of these has:\n  {locations}"
             ),
         }
+    }
+
+    /// Finds every device that could be the one that's meant.
+    pub(crate) fn fitting<'a>(&self, found: &'a [Device]) -> Vec<&'a Device> {
+        let named = find(found, &self.device);
+        let Some(piece) = &self.location else {
+            return named;
+        };
+        // Go by what `alien-light devices` shows. A whole location comes first, because it can
+        // also be a piece of another, as `/dev/hidraw1` is of `/dev/hidraw10`.
+        let mut fitting = named.clone();
+        fitting.retain(|device| clean(&device.location) == *piece);
+        if fitting.is_empty() {
+            fitting = named;
+            fitting.retain(|device| clean(&device.location).contains(piece));
+        }
+        fitting
     }
 
     /// Finds where the first of the LEDs is among all of the device's, and checks that the device

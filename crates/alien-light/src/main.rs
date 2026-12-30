@@ -1,6 +1,6 @@
 //! The `alien-light` program, which shows what Alien Light can see from a terminal, makes the
-//! devices you name follow the load, lights chosen LEDs so you can see where they are, and checks a
-//! layout, which is a file that says where they are.
+//! devices you name or lay out follow the load, lights chosen LEDs so you can see where they are,
+//! and checks a layout, which is a file that says where they are.
 //!
 //! The names it prints come from outside, so it treats them as untrusted.
 #![warn(
@@ -31,7 +31,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, error::ErrorKind, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, value_parser};
 use target::{Leds, Target};
 
 /// The port OpenRGB's server uses unless someone changes it.
@@ -85,15 +85,12 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
                 let parts = layout.map(|file| check::alone(file)).transpose()?;
                 return printed(load::dry_run(&parts.unwrap_or_default(), out)?);
             }
-            if layout.is_some() {
-                let advice = "only the dry run works with a layout so far. Add --dry-run";
-                cli()
-                    .error(ErrorKind::MissingRequiredArgument, advice)
-                    .exit();
-            }
             let port = arguments
                 .get_one("port")
                 .context("--port should have a default")?;
+            if let Some(file) = layout {
+                return printed(run::climb(*port, file, out)?);
+            }
             let names = arguments.get_many("device").unwrap_or_default();
             let names: Vec<&String> = names.collect();
             return printed(run::run(*port, &names, out)?);
@@ -162,11 +159,11 @@ fn cli() -> Command {
         // For the reason that `check` has below.
         .value_hint(ValueHint::Other)
         .help(
-            "Make the load climb from the lowest LEDs in this layout to the highest. It only works \
-             with --dry-run so far",
+            "Change the devices in this layout, so the load climbs from its lowest LEDs to its \
+             highest",
         );
     let run = Command::new("run")
-        .about("Make the devices you name follow the load, until you press Ctrl+C")
+        .about("Make the devices you name, or the ones in a layout, follow the load until you press Ctrl+C")
         .args([device, layout, port.clone(), dry_run]);
     let one_device = Arg::new("device")
         .long("device")

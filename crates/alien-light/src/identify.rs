@@ -8,13 +8,13 @@ use std::{
     time::Duration,
 };
 
-use alien_light::{Colour, IDLE, UPDATE_GAP, colour_at};
+use alien_light::{IDLE, UPDATE_GAP, colour_at};
 use alien_light_openrgb::{Client, Device, Error, ErrorKind};
 use anyhow::{Context, Result};
 
 use crate::{
     devices::{PATIENCE, explain},
-    run::{QUICK, SETTLED, check, find, stop_flag},
+    run::{QUICK, SETTLED, channels, check, find, stop_flag},
     target::{Asker, Leds, Target},
     untrusted::clean,
 };
@@ -71,10 +71,6 @@ impl Target {
         }
         Ok(colours)
     }
-}
-
-fn channels(colour: Colour) -> [u8; 3] {
-    [colour.red, colour.green, colour.blue]
 }
 
 /// Sends the colours once, and waits for `stop`. Once the device may have changed, it's left blue

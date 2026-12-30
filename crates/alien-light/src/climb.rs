@@ -1,12 +1,9 @@
 //! Works out each LED's colour from the load and how high the LED is.
 
-use crate::{Colour, Point, colour_at};
+use crate::{Colour, Point, ROUNDING, colour_at};
 
 /// How much of the height the change from idle to full is spread over, as a share of it.
 const SOFTNESS: f32 = 0.5;
-
-/// The most that rounding can move an LED by, in millimetres. LEDs this close are level.
-const ROUNDING: f64 = 0.001;
 
 /// Makes the load climb from the lowest LEDs to the highest.
 #[derive(Clone, Debug)]
@@ -51,7 +48,8 @@ impl Climb {
     }
 }
 
-/// Finds which of `places` is the lowest, and which is the highest unless they're all level.
+/// Finds which of `places` is the lowest, and which is the highest unless they're all level. LEDs
+/// within [`ROUNDING`] of each other are level.
 ///
 /// Returns `None` if no place has a finite height.
 #[must_use]

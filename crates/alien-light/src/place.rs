@@ -6,6 +6,10 @@
 /// up, from the corner that's lowest, furthest left, and nearest them.
 pub type Point = [f64; 3];
 
+/// The most that rounding can move an LED by, in millimetres. A position can be this far outside its
+/// layout, and LEDs this close in height are level.
+pub const ROUNDING: f64 = 0.001;
+
 /// How a part's LEDs are laid out, from the first to the last.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {

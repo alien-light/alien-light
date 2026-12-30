@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-use alien_light::{Facing, Point, Shape};
+use alien_light::{Facing, Point, ROUNDING, Shape};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
@@ -25,9 +25,6 @@ const MAX_LEDS: u16 = 10_000;
 /// The most characters that a name or a location can have, and that a message quotes from the TOML
 /// reader. A location on Windows can be long.
 const MAX_TEXT: usize = 500;
-
-/// How far outside the layout a position can be, in millimetres, to leave room for rounding.
-const ROUNDING: f64 = 0.001;
 
 /// Words a mistake for someone who's writing a file.
 const ASKER: Asker = Asker {

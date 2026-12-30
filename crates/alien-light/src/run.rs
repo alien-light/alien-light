@@ -1,11 +1,14 @@
-//! `alien-light run --device`, which makes devices follow the load through OpenRGB.
+//! `alien-light run`, which makes devices follow the load through OpenRGB. With `--device`, each
+//! one shows one colour. With `--layout`, the load climbs from the lowest LEDs to the highest.
 //!
 //! It changes only the devices named, and leaves them in the idle colour when it stops. Once it
 //! has started, it carries on through a restart of OpenRGB, a changed list, and the PC sleeping.
 
 use std::{
+    collections::BTreeSet,
     io::{self, Write},
     iter, mem,
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -14,14 +17,17 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use alien_light::{Colour, Fade, IDLE, Load, UPDATE_GAP};
+use alien_light::{Climb, Colour, Fade, IDLE, Load, Point, UPDATE_GAP, colour_at};
 use alien_light_openrgb::{Client, Device, Error, ErrorKind};
 use anyhow::{Context, Result, bail};
 
 use crate::{
+    check::against,
     devices::{NONE_FOUND, PATIENCE, explain},
+    layout::{self, Part},
     load::UPDATES_PER_READING,
     meter::Meter,
+    target::Target,
     untrusted::clean,
 };
 
@@ -50,17 +56,41 @@ const ASLEEP: Duration = Duration::from_secs(2);
 /// How long after waking to set the devices up a second time. A device can still be waking the
 /// first time, and OpenRGB can load a profile of its own.
 const AWAKE: Duration = Duration::from_secs(10);
+/// The most places to remember that belong to other devices with a follower's name. It's as many
+/// devices as the client accepts in one list.
+const MAX_OTHERS: usize = 1024;
 
 /// Makes the named devices follow the load until someone stops the program, then prints how many
 /// colour updates each one got.
-pub(crate) fn run(port: u16, names: &[&String], mut out: impl Write) -> Result<io::Result<()>> {
+pub(crate) fn run(port: u16, names: &[&String], out: impl Write) -> Result<io::Result<()>> {
+    follow(port, out, |found| Ok(Plan::named(&choose(found, names)?)))
+}
+
+/// Does what [`run`] does for the devices in a layout, where the load climbs their LEDs. A mistake
+/// in the layout is an error, and then nothing is sent.
+pub(crate) fn climb(port: u16, path: &Path, out: impl Write) -> Result<io::Result<()>> {
+    let layout = layout::read(path)?;
+    follow(port, out, |found| {
+        if found.is_empty() {
+            bail!(NONE_FOUND);
+        }
+        Plan::laid_out(against(layout, found)?, found)
+    })
+}
+
+/// Follows the load with what `plan` makes of the devices OpenRGB has found.
+fn follow(
+    port: u16,
+    mut out: impl Write,
+    plan: impl FnOnce(&[Device]) -> Result<Plan>,
+) -> Result<io::Result<()>> {
     let mut client = Client::connect(port, PATIENCE).map_err(explain)?;
     let found = client.devices().map_err(explain)?;
-    let chosen = choose(&found, names)?;
+    let plan = plan(&found)?;
     let mut meter = Meter::start()?;
     let stop = stop_flag()?;
 
-    let mut run = Run::new(client, &chosen, Terminal(Instant::now()), stop);
+    let mut run = Run::new(client, plan, &found, Terminal(Instant::now()), stop);
     let ended = run.until_stopped(iter::repeat_with(|| meter.read()));
     let printed = out
         .write_all(run.counts().as_bytes())
@@ -87,6 +117,12 @@ pub(crate) enum Problem {
     NoLeds,
     NoMode,
     Refused,
+    /// It's there, and the layout's LEDs aren't.
+    Unfit,
+    /// Its parts could mean another device too.
+    Unclear,
+    /// Its parts mean different devices.
+    Split,
 }
 
 /// Checks that a device can be used.
@@ -168,6 +204,11 @@ fn choose(found: &[Device], names: &[&String]) -> Result<Vec<Device>> {
     Ok(chosen)
 }
 
+/// The colour as OpenRGB's client takes it.
+pub(crate) fn channels(colour: Colour) -> [u8; 3] {
+    [colour.red, colour.green, colour.blue]
+}
+
 /// The time, and the terminal. The tests stand in for them.
 trait Outside {
     /// The time since any fixed moment. It can stand still while the PC sleeps.
@@ -209,10 +250,75 @@ impl Outside for Terminal {
     }
 }
 
+/// What follows the load.
+struct Plan {
+    followers: Vec<Follower>,
+    /// How the load climbs the LEDs of every part, whether or not its device is there now.
+    climb: Climb,
+}
+
+impl Plan {
+    /// Makes each of these devices show one colour.
+    fn named(chosen: &[Device]) -> Self {
+        let followers = chosen.iter().map(|device| Follower::new(&device.name));
+        Self {
+            followers: followers.collect(),
+            climb: Climb::new(&[]),
+        }
+    }
+
+    /// Makes the load climb these parts, with one follower for each device they're on.
+    fn laid_out(parts: Vec<Part>, found: &[Device]) -> Result<Self> {
+        if parts.is_empty() {
+            bail!(
+                "The layout has no parts, so nothing has changed. Add a `[[part]]` for some LEDs."
+            );
+        }
+        let mut followers: Vec<Follower> = Vec::new();
+        let mut places: Vec<Point> = Vec::new();
+        for part in parts {
+            let device = part.target.find(found)?;
+            let first = (part.target, places.len());
+            let mut known = followers.iter_mut();
+            let known =
+                known.find(|each| each.name == device.name && each.location == device.location);
+            if let Some(follower) = known {
+                follower.parts.push(first);
+            } else {
+                followers.push(Follower {
+                    parts: vec![first],
+                    location: device.location.clone(),
+                    ..Follower::new(&device.name)
+                });
+            }
+            places.extend(part.places);
+        }
+        Ok(Self {
+            followers,
+            climb: Climb::new(&places),
+        })
+    }
+}
+
 /// A named device that follows the load.
 #[derive(Default)]
 struct Follower {
     name: String,
+    /// Its parts in the layout, each with the place of its first LED in [`Run::climb`]. There are
+    /// none without a layout.
+    parts: Vec<(Target, usize)>,
+    /// Where a layout's device was last found.
+    location: String,
+    /// The locations of other devices with its name that were listed beside it. It's never taken to
+    /// have moved to one, even if its parts would fit there.
+    others: BTreeSet<String>,
+    /// The place in [`Run::climb`] of each of the device's LEDs, or `None` for an LED that shows the
+    /// whole load's colour. It stays the same while the device is away.
+    leds: Vec<Option<usize>>,
+    /// The latest colour of each of those LEDs.
+    colours: Vec<[u8; 3]>,
+    /// Whether the device is there but its LEDs don't fit the layout, so it can only be left blue.
+    unfit: bool,
     /// What to call it in what's printed, which tells apart devices that share a name.
     label: String,
     /// The device in the latest list, or `None` if the list is out of date or it can't be used.
@@ -253,7 +359,11 @@ struct Run<O> {
     stop: Arc<AtomicBool>,
     outside: O,
     followers: Vec<Follower>,
-    colour: Colour,
+    climb: Climb,
+    /// How far along the line of colours the whole load is.
+    position: f32,
+    /// Whether it's leaving the devices blue, whatever the load is.
+    leaving: bool,
     link: Link,
     /// The worst state of the link that's been said, until every device is set up again.
     said: Link,
@@ -273,13 +383,20 @@ struct Run<O> {
 }
 
 impl<O: Outside> Run<O> {
-    fn new(client: Client, devices: &[Device], outside: O, stop: Arc<AtomicBool>) -> Self {
-        let followers = devices.iter().map(|device| Follower::new(&device.name));
+    fn new(
+        client: Client,
+        plan: Plan,
+        found: &[Device],
+        outside: O,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
         let mut run = Self {
             client,
             stop,
-            followers: followers.collect(),
-            colour: IDLE,
+            followers: plan.followers,
+            climb: plan.climb,
+            position: 0.0,
+            leaving: false,
             link: Link::Ready,
             said: Link::Ready,
             changed_at: Duration::ZERO,
@@ -290,19 +407,77 @@ impl<O: Outside> Run<O> {
             paused_at: (outside.now(), outside.clock()),
             outside,
         };
-        run.match_up(devices);
+        run.match_up(found);
         run
     }
 
-    /// Gives each follower its device in OpenRGB's list, and adds one for each new device that has
-    /// a follower's name.
+    /// Gives each follower its device in OpenRGB's list, and the colours for that device's LEDs.
+    fn match_up(&mut self, found: &[Device]) {
+        if self.followers.iter().any(|each| !each.parts.is_empty()) {
+            self.match_parts(found);
+        } else {
+            self.match_names(found);
+        }
+        let (climbed, whole) = self.shades();
+        for follower in &mut self.followers {
+            follower.colours = follower.paint(&climbed, whole);
+        }
+    }
+
+    /// Finds each device in a layout by its parts' targets, so what's known about it stays with it.
+    fn match_parts(&mut self, found: &[Device]) {
+        let matches = self.followers.iter_mut().map(|each| each.find(found));
+        let matches: Vec<_> = matches.collect();
+        let usable = matches.iter().map(|device| {
+            let device = (*device)?;
+            let same = matches.iter().flatten().filter(|each| each.id == device.id);
+            // Two that moved to one place can't be told apart.
+            if same.count() > 1 {
+                return Err(Problem::Unclear);
+            }
+            check(device)
+        });
+        let usable: Vec<_> = usable.collect();
+        for (follower, device) in self.followers.iter_mut().zip(&usable) {
+            if let Ok(device) = device {
+                follower.location.clone_from(&device.location);
+            }
+        }
+        self.label_parts();
+        for (follower, device) in self.followers.iter_mut().zip(usable) {
+            let leds = device.and_then(|device| follower.place(device).ok_or(Problem::Unfit));
+            follower.device = device.ok().cloned();
+            follower.unfit = device.is_ok() && leds.is_err();
+            match leds {
+                Ok(leds) => follower.leds = leds,
+                Err(problem) => follower.leave_out(problem, &mut self.outside),
+            }
+        }
+    }
+
+    /// Labels each device in a layout. If two would get the same label, they all get their whole
+    /// locations.
+    fn label_parts(&mut self) {
+        let labels = self.followers.iter().map(Follower::short_label);
+        let labels: Vec<_> = labels.collect();
+        let clash = labels.iter().collect::<BTreeSet<_>>().len() < labels.len();
+        for (follower, label) in self.followers.iter_mut().zip(labels) {
+            follower.label = if clash {
+                follower.label_with(&follower.location)
+            } else {
+                label
+            };
+        }
+    }
+
+    /// Finds the devices with each name, and adds a follower for each new one.
     ///
     /// Devices that share a name are told apart only by their order in the list. A place there can
     /// mean a different device after a rescan, which is fine, because they all get the same colour.
     /// But what holds a device back, or says it still has to be left blue, could then be about any
     /// of them, so it counts for each one with the name. So the report of devices that couldn't be
     /// set to blue can name one that was never changed, but never leaves out one that was.
-    fn match_up(&mut self, found: &[Device]) {
+    fn match_names(&mut self, found: &[Device]) {
         let mut old = mem::take(&mut self.followers);
         while let Some(first) = old.first() {
             let name = first.name.clone();
@@ -325,8 +500,9 @@ impl<O: Outside> Run<O> {
                 follower.repeat_failed = repeat_failed;
                 let device = devices.next().ok_or(Problem::Missing).and_then(check);
                 follower.device = device.ok().cloned();
-                if let Err(problem) = device {
-                    follower.leave_out(problem, &mut self.outside);
+                match device {
+                    Ok(device) => follower.leds = vec![None; device.led_count.into()],
+                    Err(problem) => follower.leave_out(problem, &mut self.outside),
                 }
             }
             self.followers.append(&mut group);
@@ -347,8 +523,9 @@ impl<O: Outside> Run<O> {
                 if self.stop.load(Ordering::SeqCst) {
                     return Ok(());
                 }
-                if let Some(colour) = fade.update(load, self.outside.now()) {
-                    self.show(colour);
+                let now = self.outside.now();
+                if let Some(position) = fade.update_climb(load, now, &self.climb) {
+                    self.show(position);
                 }
                 let updated = self.update();
                 self.recover(updated)?;
@@ -358,12 +535,25 @@ impl<O: Outside> Run<O> {
         Ok(())
     }
 
-    /// Makes `colour` the one that each device should have.
-    fn show(&mut self, colour: Colour) {
-        self.colour = colour;
+    /// Works out the colour of each LED in the climb, and the whole load's.
+    fn shades(&self) -> (Vec<[u8; 3]>, [u8; 3]) {
+        let climbed = self.climb.colours(self.position).map(channels);
+        (climbed.collect(), channels(colour_at(self.position)))
+    }
+
+    /// Makes the colours for `position` the ones that each device should have. A device whose own
+    /// colours stay the same isn't touched, so its repeat isn't either.
+    fn show(&mut self, position: f32) {
+        self.position = position;
+        let (climbed, whole) = self.shades();
         for follower in &mut self.followers {
-            follower.current = false;
-            follower.repeat_failed = false;
+            let colours = follower.paint(&climbed, whole);
+            // Without LEDs, it has never been usable, so there's nothing to compare.
+            if colours != follower.colours || colours.is_empty() {
+                follower.colours = colours;
+                follower.current = false;
+                follower.repeat_failed = false;
+            }
         }
     }
 
@@ -398,7 +588,7 @@ impl<O: Outside> Run<O> {
         self.client.set_timeout(PATIENCE, None);
         for follower in &mut self.followers {
             let set_up_at = &mut self.set_up_at;
-            follower.update(&mut self.client, self.colour, set_up_at, &mut self.outside)?;
+            follower.update(&mut self.client, self.leaving, set_up_at, &mut self.outside)?;
         }
         if mem::replace(&mut self.said, Link::Ready) == Link::Lost {
             self.outside.say("OpenRGB is back.");
@@ -466,7 +656,10 @@ impl<O: Outside> Run<O> {
     /// Sends the idle colour twice to each device that was changed. If the list has just changed,
     /// it waits for that to settle, but it doesn't wait for OpenRGB to come back.
     fn leave_idle(&mut self) -> Result<(), Error> {
-        self.show(IDLE);
+        self.leaving = true;
+        for each in &mut self.followers {
+            each.repeat_failed = false;
+        }
         // `stop` is set, so it would end a long try at once. A quick one still gets its second.
         self.slow = false;
         self.set_up_at = Duration::ZERO;
@@ -499,8 +692,8 @@ impl<O: Outside> Run<O> {
             } else {
                 "These"
             };
-            let left = left.join(", ");
-            let news = format!("{why} devices couldn't be set to blue: {left}.");
+            let left = left.join("\n  ");
+            let news = format!("{why} devices couldn't be set to blue:\n  {left}");
             self.outside.say(&news);
         }
         if self.link == Link::Ready {
@@ -510,7 +703,8 @@ impl<O: Outside> Run<O> {
     }
 
     /// Sends the idle colour once more to each device that has just accepted it. The client keeps
-    /// the two apart, so this doesn't wait for [`REPEAT_AFTER`].
+    /// the two apart, so this doesn't wait for [`REPEAT_AFTER`]. After a list change, it can send
+    /// the mode again too, before the colour.
     ///
     /// Nobody is told about a failure here, because OpenRGB has already accepted the blue, and it's
     /// most likely showing.
@@ -522,7 +716,7 @@ impl<O: Outside> Run<O> {
             }
             each.repeat_at = Some(Duration::ZERO);
             let set_up_at = &mut self.set_up_at;
-            let sent = each.update(&mut self.client, self.colour, set_up_at, &mut self.outside);
+            let sent = each.update(&mut self.client, self.leaving, set_up_at, &mut self.outside);
             // The connection is lost, or the IDs are out of date.
             if sent.is_err() {
                 return;
@@ -532,16 +726,11 @@ impl<O: Outside> Run<O> {
 
     /// Says how many colour updates each device got.
     fn counts(&self) -> String {
-        let line = |follower: &Follower| {
-            let unit = if follower.updates == 1 {
-                "update"
-            } else {
-                "updates"
-            };
-            let label = &follower.label;
-            format!("{label}: {} colour {unit}\n", follower.updates)
-        };
-        self.followers.iter().map(line).collect()
+        let counts = self.followers.iter().map(|each| each.updates.to_string());
+        let width = counts.map(|count| count.len()).max().unwrap_or_default();
+        let line = |each: &Follower| format!("  {:>width$}  {}\n", each.updates, each.label);
+        let lines: String = self.followers.iter().map(line).collect();
+        format!("Colour updates sent:\n{lines}")
     }
 }
 
@@ -552,6 +741,74 @@ impl Follower {
             label: clean(name),
             ..Self::default()
         }
+    }
+
+    /// Finds the one device that all of its parts mean, in the latest list.
+    fn find<'a>(&mut self, found: &'a [Device]) -> Result<&'a Device, Problem> {
+        let named = find(found, &self.name).into_iter();
+        let (here, others): (Vec<_>, Vec<_>) =
+            named.partition(|each| each.location == self.location);
+        if !here.is_empty() {
+            let room = MAX_OTHERS.saturating_sub(self.others.len());
+            let others = others.iter().map(|each| each.location.clone());
+            self.others.extend(others.take(room));
+        }
+        let mut meant: Option<&Device> = None;
+        for (target, _) in &self.parts {
+            let device = match target.fitting(found)[..] {
+                [] => return Err(Problem::Missing),
+                [device] => device,
+                _ => return Err(Problem::Unclear),
+            };
+            if meant.is_some_and(|other| other.id != device.id) {
+                return Err(Problem::Split);
+            }
+            meant = Some(device);
+        }
+        let device = meant.ok_or(Problem::Missing)?;
+        if !self.others.contains(&device.location) {
+            Ok(device)
+        } else if here.is_empty() {
+            Err(Problem::Missing)
+        } else {
+            Err(Problem::Unclear)
+        }
+    }
+
+    /// Its name, with the layout's first piece of its location if other devices share the name.
+    fn short_label(&self) -> String {
+        if self.others.is_empty() {
+            return clean(&self.name);
+        }
+        let mut pieces = self
+            .parts
+            .iter()
+            .filter_map(|(part, _)| part.location.as_ref());
+        self.label_with(pieces.next().unwrap_or(&self.location))
+    }
+
+    fn label_with(&self, location: &str) -> String {
+        format!("{} ({})", clean(&self.name), clean(location))
+    }
+
+    /// Works out what each of the device's LEDs shows, or returns `None` if a part doesn't fit it.
+    fn place(&self, device: &Device) -> Option<Vec<Option<usize>>> {
+        let mut leds = vec![None; device.led_count.into()];
+        for (target, place) in &self.parts {
+            let first = target.first_led(device).ok()?;
+            let part = (*place..).zip(target.leds.first..=target.leds.last);
+            for (led, (place, _)) in leds.iter_mut().skip(first).zip(part) {
+                *led = Some(place);
+            }
+        }
+        Some(leds)
+    }
+
+    /// Picks each LED's colour from `climbed`, or `whole` if it's in no part.
+    fn paint(&self, climbed: &[[u8; 3]], whole: [u8; 3]) -> Vec<[u8; 3]> {
+        let climbed = |led: &Option<usize>| led.and_then(|place| climbed.get(place)).copied();
+        let colours = self.leds.iter().map(climbed);
+        colours.map(|colour| colour.unwrap_or(whole)).collect()
     }
 
     /// Forgets what the device was last sent, so it gets its mode and colour again.
@@ -570,6 +827,9 @@ impl Follower {
             Problem::NoLeds => "it has no LEDs now",
             Problem::NoMode => "it has no mode now that takes a colour for each LED",
             Problem::Refused => "OpenRGB refused to change it",
+            Problem::Unfit => "the layout's LEDs for it can't all be found on it now",
+            Problem::Unclear => "it can't be told apart from another device now",
+            Problem::Split => "its parts in the layout point to different devices now",
         };
         let next = if problem == Problem::Refused {
             "tries again every 5 seconds"
@@ -582,21 +842,24 @@ impl Follower {
         ));
     }
 
-    /// Gives the device its mode and the colour, if it can be changed and doesn't have them, or if
-    /// the colour's repeat is due.
+    /// Gives the device its mode and its colours, if it can be changed and doesn't have them, or if
+    /// their repeat is due. If the program is `leaving`, every LED gets the idle colour instead.
     fn update(
         &mut self,
         client: &mut Client,
-        colour: Colour,
+        leaving: bool,
         set_up_at: &mut Duration,
         outside: &mut impl Outside,
     ) -> Result<(), Error> {
         let Some(device) = &self.device else {
             return Ok(());
         };
+        if self.unfit && !leaving {
+            return Ok(());
+        }
         let now = outside.now();
         let repeating = self.current;
-        if repeating && self.repeat_at.is_none_or(|at| now < at) || now < self.retry_at {
+        if (repeating && self.repeat_at.is_none_or(|at| now < at)) || now < self.retry_at {
             return Ok(());
         }
         // Cleared before it's sent, so there's never a second repeat, whatever happens to this one.
@@ -613,8 +876,13 @@ impl Follower {
                 self.changed |= failed != Some(ErrorKind::DeviceGone);
             }
         }
-        let sent =
-            sent.and_then(|()| client.set_colour(device, [colour.red, colour.green, colour.blue]));
+        let sent = sent.and_then(|()| {
+            if leaving {
+                client.set_colour(device, channels(IDLE))
+            } else {
+                client.set_led_colours(device, &self.colours)
+            }
+        });
         // A repeat that was never sent, such as when the list had changed, is still owed.
         self.repeat_failed |= repeating && sent.is_err() && client.last_change() != before;
         match sent {
@@ -624,7 +892,7 @@ impl Follower {
                 if !repeating && !self.repeat_failed {
                     self.repeat_at = Some(outside.now().saturating_add(REPEAT_AFTER));
                 }
-                if self.problem.take().is_some() {
+                if self.problem.take().is_some() && !self.unfit {
                     let label = &self.label;
                     outside.say(&format!("{label} follows the load again."));
                 }
@@ -655,9 +923,16 @@ mod tests {
 
     use alien_light::{Load, UPDATE_GAP};
     use alien_light_openrgb::{Client, Error, ErrorKind};
-    use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, message, sample_devices};
+    use alien_light_openrgb_fake::{
+        Change, Device, FakeServer, Fault, Zone, message, sample_devices,
+    };
 
-    use super::{Outside, PATIENCE, QUICK, Run, choose};
+    use super::{Outside, PATIENCE, Plan, QUICK, Run, choose};
+    use crate::{
+        identify::ASKER,
+        layout::Part,
+        target::{Leds, Target},
+    };
 
     const IDLE: Option<[u8; 3]> = Some([0x2a, 0x5c, 0xff]);
     const BUSY: Option<[u8; 3]> = Some([0xa0, 0x20, 0xff]);
@@ -679,6 +954,8 @@ mod tests {
         events: Vec<Event>,
         sent: Vec<Sent>,
         said: Vec<String>,
+        /// Whether a device's LEDs can differ. `sent` then has only the first one's colour.
+        by_layout: bool,
     }
 
     impl Stage {
@@ -690,8 +967,15 @@ mod tests {
         fn note(&mut self) {
             let (now, known) = (self.milliseconds(), self.sent.len());
             let new = self.server.changes().into_iter().skip(known);
-            self.sent
-                .extend(new.map(|change| (now, change.device, change.colour())));
+            let by_layout = self.by_layout;
+            self.sent.extend(new.map(|change| {
+                let colour = if by_layout {
+                    change.colours.as_ref().map(|colours| colours[0])
+                } else {
+                    change.colour()
+                };
+                (now, change.device, colour)
+            }));
         }
 
         /// Makes the events that are due happen, and returns how long their news takes to arrive.
@@ -770,11 +1054,23 @@ mod tests {
         fault: Fault,
         events: &[Event],
     ) -> (Result<(), ErrorKind>, Stage, String) {
-        let server = FakeServer::start(list(known), fault);
+        let names = names.map(str::to_owned);
+        let plan = |found: &[_]| Plan::named(&choose(found, &names.each_ref()).unwrap());
+        play_plan(list(known), plan, loads, fault, events, false)
+    }
+
+    fn play_plan(
+        known: Vec<Device>,
+        plan: impl FnOnce(&[alien_light_openrgb::Device]) -> Plan,
+        loads: &[f32],
+        fault: Fault,
+        events: &[Event],
+        by_layout: bool,
+    ) -> (Result<(), ErrorKind>, Stage, String) {
+        let server = FakeServer::start(known, fault);
         let mut client = Client::connect(server.port(), Duration::from_secs(10)).unwrap();
         let found = client.devices().unwrap();
-        let names = names.map(str::to_owned);
-        let chosen = choose(&found, &names.each_ref()).unwrap();
+        let plan = plan(&found);
         let mut stage = Stage {
             server,
             now: Duration::ZERO,
@@ -784,10 +1080,11 @@ mod tests {
             events: events.to_vec(),
             sent: Vec::new(),
             said: Vec::new(),
+            by_layout,
         };
         thread::sleep(stage.play_events());
         let stop = Arc::clone(&stage.stop);
-        let mut run = Run::new(client, &chosen, stage, stop);
+        let mut run = Run::new(client, plan, &found, stage, stop);
         let loads = loads.iter().map(|&cpu| Load {
             cpu,
             gpu: None,
@@ -824,7 +1121,7 @@ mod tests {
         assert_eq!(set_ups(&stage.sent[..4]), [(0, 1, BUSY), (0, 2, BUSY)]);
         assert_eq!(stage.sent[4..6], [(1_000, 1, BUSY), (1_000, 2, BUSY)]);
         assert_eq!(stage.sent[6..], [1, 2, 1, 2].map(|id| (60_000, id, IDLE)));
-        assert_eq!(counts, "One: 4 colour updates\nTwo: 4 colour updates\n");
+        assert_eq!(counts, "Colour updates sent:\n  4  One\n  4  Two\n");
         assert!(stage.said.is_empty(), "{:?}", stage.said);
     }
 
@@ -1011,7 +1308,7 @@ mod tests {
         let idle = [0x2a, 0x5c, 0xff];
         let fade = [[0x42, 0x50, 0xff], [0x59, 0x44, 0xff], [0x65, 0x3e, 0xff]];
         assert_eq!(colours, [&[idle; 2][..], &fade, &[idle; 2]].concat());
-        assert_eq!(counts, "One: 7 colour updates\nTwo: 7 colour updates\n");
+        assert_eq!(counts, "Colour updates sent:\n  7  One\n  7  Two\n");
         for pair in changes.windows(2) {
             let gap = pair[1].at - pair[0].at;
             assert!(gap >= Duration::from_millis(200), "{gap:?}");
@@ -1116,7 +1413,7 @@ mod tests {
             let (ended, stage, _) = play(&[50.0; 20], Fault::None, &events);
             assert!(started.elapsed() < PATIENCE / 2, "{:?}", started.elapsed());
             assert_eq!((ended, stage.milliseconds()), (Ok(()), end));
-            let last = "OpenRGB is away, so these devices couldn't be set to blue: One, Two.";
+            let last = "OpenRGB is away, so these devices couldn't be set to blue:\n  One\n  Two";
             assert_eq!(stage.said.last().unwrap(), last);
         }
 
@@ -1217,7 +1514,10 @@ mod tests {
             assert!(one.last().unwrap().0 >= 10_000, "{fault:?}: {one:?}");
             // Its mode, its colour, and the repeat.
             assert_eq!(two.len(), if two_follows { 3 } else { 0 }, "{fault:?}");
-            assert!(counts.starts_with("One: 0 colour updates\n"), "{counts}");
+            assert!(
+                counts.starts_with("Colour updates sent:\n  0  One\n"),
+                "{counts}"
+            );
             let told = stage.said.iter().filter(|said| said.contains(news));
             assert_eq!(told.count(), 1, "{fault:?}: {:?}", stage.said);
         }
@@ -1249,7 +1549,7 @@ mod tests {
             status,
         };
         let leave: Event = (0, |stage| stage.server.go_away());
-        let left = "OpenRGB is away, so these devices couldn't be set to blue: One.";
+        let left = "OpenRGB is away, so these devices couldn't be set to blue:\n  One";
         for (fault, events, expected) in [
             // One's mode is sent and never answered. Two's isn't sent.
             (Fault::Raw(1100, Vec::new()), &[][..], Some(left)),
@@ -1295,15 +1595,15 @@ mod tests {
             [(3_000, 7, IDLE), (3_000, 2, IDLE)]
         );
         assert_eq!(stage.sent[10..], [(3_000, 7, IDLE), (3_000, 2, IDLE)]);
-        assert_eq!(counts, "One: 4 colour updates\nTwo: 4 colour updates\n");
+        assert_eq!(counts, "Colour updates sent:\n  4  One\n  4  Two\n");
 
         let leave = |stage: &mut Stage| stage.server.go_away();
         let (ended, stage, counts) = play(&[50.0; 4], Fault::None, &[(2_000, leave)]);
         assert_eq!(ended, Ok(()));
         assert_eq!((stage.now.as_secs(), stage.sent.len()), (4, 6));
-        let last = "OpenRGB is away, so these devices couldn't be set to blue: One, Two.";
+        let last = "OpenRGB is away, so these devices couldn't be set to blue:\n  One\n  Two";
         assert_eq!(stage.said.last().unwrap(), last);
-        assert_eq!(counts, "One: 2 colour updates\nTwo: 2 colour updates\n");
+        assert_eq!(counts, "Colour updates sent:\n  2  One\n  2  Two\n");
     }
 
     const PAIR: [(u32, &str); 3] = [(1, "RAM"), (2, "RAM"), (3, "Other")];
@@ -1323,14 +1623,14 @@ mod tests {
         assert_eq!(set_ups(&stage.sent[..4]), [(0, 1, BUSY), (0, 2, BUSY)]);
         assert_eq!(stage.sent[4..6], [(1_000, 1, BUSY), (1_000, 2, BUSY)]);
         assert_eq!(stage.sent[6..], [1, 2, 1, 2].map(|id| (3_000, id, IDLE)));
-        let expected = "RAM (1 of 2): 4 colour updates\nRAM (2 of 2): 4 colour updates\n";
+        let expected = "Colour updates sent:\n  4  RAM (1 of 2)\n  4  RAM (2 of 2)\n";
         assert_eq!(counts, expected);
         assert!(stage.said.is_empty(), "{:?}", stage.said);
 
         let leave: Event = (2_000, |stage| stage.server.go_away());
         let (stage, _) = play_to_ram(&PAIR, &[50.0; 3], Fault::None, &[leave]);
-        let left = "OpenRGB is away, so these devices couldn't be set to blue: RAM (1 of 2), \
-                    RAM (2 of 2).";
+        let left = "OpenRGB is away, so these devices couldn't be set to blue:\n  RAM (1 of 2)\n  \
+                    RAM (2 of 2)";
         assert_eq!(stage.said.last().unwrap(), left);
     }
 
@@ -1358,8 +1658,8 @@ mod tests {
                        looks for it again when OpenRGB's list changes.";
         let back = "RAM (2 of 3) follows the load again.";
         assert_eq!(stage.said, [changed, missing, changed, changed, back]);
-        let expected = "RAM (1 of 3): 10 colour updates\nRAM (2 of 3): 6 colour updates\n\
-                        RAM (3 of 3): 4 colour updates\n";
+        let expected =
+            "Colour updates sent:\n  10  RAM (1 of 3)\n   6  RAM (2 of 3)\n   4  RAM (3 of 3)\n";
         assert_eq!(counts, expected);
     }
 
@@ -1374,7 +1674,7 @@ mod tests {
         let (stage, counts) = play_to_ram(&PAIR, &loads, refuse(1050), &[]);
         assert!(sent_to(&normal, 2).len() > 3, "{:?}", normal.sent);
         assert_eq!(sent_to(&stage, 2), sent_to(&normal, 2));
-        assert!(counts.starts_with("RAM (1 of 2): 0 colour updates\nRAM (2 of 2): "));
+        assert!(counts.contains(" 0  RAM (1 of 2)\n"));
         let left_out = "RAM (1 of 2) is left out, because OpenRGB refused to change it.";
         assert!(stage.said[0].starts_with(left_out), "{:?}", stage.said);
 
@@ -1413,7 +1713,330 @@ mod tests {
             stage.server.set_devices(list(&[(4, "RAM"), (1, "RAM")]));
         });
         let (stage, _) = play_to_ram(&known, &[50.0; 2], Fault::None, &[push_down]);
-        let left = "These devices couldn't be set to blue: RAM (2 of 2).";
+        let left = "These devices couldn't be set to blue:\n  RAM (2 of 2)";
         assert_eq!(stage.said.last().unwrap(), left);
+    }
+
+    /// The low device's location, the high one's, and that of one that's in no layout.
+    const LOW: &str = "bus 1, 0x19";
+    const HIGH: &str = "bus 2, 0x1a";
+    const OTHER: &str = "bus 2, 0x1ab";
+
+    /// A device named RAM with this many LEDs in one zone.
+    fn ram(id: u32, location: &str, leds: u16) -> Device {
+        Device {
+            id,
+            name: "RAM".to_owned(),
+            location: location.to_owned(),
+            zones: vec![Zone {
+                name: "Stick".to_owned(),
+                leds: leds.into(),
+                ..Zone::default()
+            }],
+            leds,
+            ..sample_devices().remove(0)
+        }
+    }
+
+    /// One LED of the device that has this piece in its location, at this height.
+    fn part(piece: &str, led: u32, height: f64) -> Part {
+        Part {
+            number: 1,
+            label: String::new(),
+            target: Target {
+                asker: &ASKER,
+                device: "RAM".to_owned(),
+                location: Some(piece.to_owned()),
+                zone: "Stick".to_owned(),
+                leds: Leds::parse(&led.to_string()).unwrap(),
+            },
+            places: vec![[0.0, 0.0, height]],
+        }
+    }
+
+    /// Plays loads to a layout with two LEDs low down on one device and two high up on another. At
+    /// half load, the low two are red, the high two are blue, and an LED in no part is purple.
+    fn play_layout(
+        known: &[Device],
+        loads: &[f32],
+        fault: Fault,
+        events: &[Event],
+    ) -> (Stage, String) {
+        // The high device's piece is its whole location, which is also a piece of the other one's.
+        let parts = vec![
+            part("0x19", 0, 0.0),
+            part(HIGH, 0, 300.0),
+            part("bus 1", 1, 100.0),
+            part(HIGH, 1, 400.0),
+        ];
+        let plan = |found: &[_]| Plan::laid_out(parts, found).unwrap();
+        let (ended, stage, counts) = play_plan(known.to_vec(), plan, loads, fault, events, true);
+        assert_eq!(ended, Ok(()));
+        // Nothing goes to a device that the layout doesn't name.
+        let mut ids = stage.sent.iter().map(|sent| sent.1);
+        assert!(ids.all(|id| [1, 2].contains(&id)), "{:?}", stage.sent);
+        (stage, counts)
+    }
+
+    fn pair() -> [Device; 3] {
+        [ram(1, LOW, 2), ram(2, HIGH, 2), ram(3, OTHER, 2)]
+    }
+
+    /// The same devices, where the first two have each other's IDs and places.
+    fn swapped() -> Vec<Device> {
+        vec![ram(1, HIGH, 2), ram(3, OTHER, 2), ram(2, LOW, 2)]
+    }
+
+    /// The colours of all the LEDs that were sent to one device, and when.
+    fn leds_to(stage: &Stage, id: u32) -> Vec<(u64, Vec<Option<[u8; 3]>>)> {
+        let sent = stage.sent.iter().zip(stage.server.changes());
+        let sent = sent.filter(|(_, change)| change.device == id);
+        let sent = sent.filter_map(|(sent, change)| Some((sent.0, change.colours?)));
+        sent.map(|(at, colours)| (at, colours.into_iter().map(Some).collect()))
+            .collect()
+    }
+
+    fn times_to(stage: &Stage, id: u32) -> Vec<u64> {
+        leds_to(stage, id).iter().map(|sent| sent.0).collect()
+    }
+
+    #[test]
+    fn a_layout_sends_each_device_one_set_of_colours_and_nothing_to_others() {
+        let known = [ram(1, LOW, 3), ram(2, HIGH, 2), ram(3, OTHER, 2)];
+        let (stage, counts) = play_layout(&known, &[50.0; 3], Fault::None, &[]);
+        let low = |at| (at, vec![FULL, FULL, BUSY]);
+        let high = |at| (at, vec![IDLE; 2]);
+        let blue = (3_000, vec![IDLE; 3]);
+        let expected = [low(0), low(1_000), blue.clone(), blue];
+        assert_eq!(leds_to(&stage, 1), expected);
+        let expected = [high(0), high(1_000), high(3_000), high(3_000)];
+        assert_eq!(leds_to(&stage, 2), expected);
+        let expected = "Colour updates sent:\n  4  RAM (0x19)\n  4  RAM (bus 2, 0x1a)\n";
+        assert_eq!(counts, expected);
+        assert!(stage.said.is_empty(), "{:?}", stage.said);
+    }
+
+    #[test]
+    fn a_rise_and_fall_keeps_to_the_limit_and_repeats_each_devices_settled_colours() {
+        let loads = [[0.0; 3].as_slice(), &[95.0; 9], &[0.0; 12]].concat();
+        let (stage, _) = play_layout(&pair(), &loads, Fault::None, &[]);
+        let mut settled = Vec::new();
+        for id in [1, 2] {
+            let mut sent = leds_to(&stage, id);
+            let blue = (24_000, vec![IDLE; 2]);
+            assert_eq!(sent.split_off(sent.len() - 2), [blue.clone(), blue]);
+            assert!(sent.windows(2).all(|two| two[1].0 - two[0].0 >= 200));
+            // Only a repeat is the same as the one before. It comes a second later, even while the
+            // other device's colours still change.
+            let repeats = sent.windows(2).filter(|two| two[0].1 == two[1].1);
+            let repeats: Vec<_> = repeats.collect();
+            assert!(repeats.iter().all(|two| two[1].0 - two[0].0 == 1_000));
+            let colours = repeats.iter().map(|two| two[0].1.clone());
+            let expected = [IDLE, FULL, IDLE].map(|colour| vec![colour; 2]);
+            assert_eq!(colours.collect::<Vec<_>>(), expected);
+            assert_eq!(sent.last().unwrap().1, [IDLE; 2]);
+            assert!(sent.len() > 12, "{sent:?}");
+            settled.push(repeats.iter().map(|two| two[0].0).collect::<Vec<_>>());
+
+            let mut changes = stage.server.changes();
+            changes.retain(|change| change.device == id);
+            let gaps = changes.windows(2).map(|two| two[1].at - two[0].at);
+            assert!(gaps.min().unwrap() >= Duration::from_millis(200));
+        }
+        // The low device is red first, and the high one is blue first.
+        assert!(settled[0][1] + 800 <= settled[1][1], "{settled:?}");
+        assert!(settled[1][2] + 800 <= settled[0][2], "{settled:?}");
+    }
+
+    #[test]
+    fn an_update_that_leaves_a_device_the_same_does_not_clear_its_failed_repeat() {
+        let refused: Event = (500, |stage| stage.server.set_fault(refuse(1050)));
+        let mend: Event = (1_200, |stage| stage.server.set_fault(Fault::None));
+        let rescan: Event = (9_000, |stage| stage.server.set_devices(swapped()));
+        let loads = [[0.0; 2].as_slice(), &[50.0; 11]].concat();
+        let (stage, _) = play_layout(&swapped(), &loads, Fault::None, &[refused, mend, rescan]);
+        // Only the low device's colours change after the first second.
+        assert!(times_to(&stage, 2).len() > 8, "{:?}", stage.sent);
+        assert_eq!(times_to(&stage, 1), [0, 1_000, 10_000, 13_000, 13_000]);
+    }
+
+    #[test]
+    fn devices_that_share_a_name_keep_their_own_colours_after_a_swap_and_a_restart() {
+        // Each takes the other's ID and place, and then a restart swaps them back.
+        let swap: Event = (3_000, |stage| stage.server.set_devices(swapped()));
+        let leave: Event = (7_000, |stage| stage.server.go_away());
+        let back: Event = (8_000, |stage| stage.server.come_back(pair().to_vec()));
+        let events = [swap, leave, back];
+        let (stage, _) = play_layout(&pair(), &[50.0; 16], Fault::None, &events);
+        let sent = |id| {
+            let mut sent = leds_to(&stage, id);
+            sent.retain(|sent| sent.0 < 16_000);
+            sent
+        };
+        let turns = |colours: [_; 3]| {
+            let turns = [0, 5_000, 13_000].into_iter().zip(colours);
+            let turns = turns.flat_map(|(at, colour)| [at, at + 1_000].map(|at| (at, colour)));
+            let turns = turns.map(|(at, colour)| (at, vec![colour; 2]));
+            turns.collect::<Vec<_>>()
+        };
+        assert_eq!(sent(1), turns([FULL, IDLE, FULL]));
+        assert_eq!(sent(2), turns([IDLE, FULL, IDLE]));
+    }
+
+    #[test]
+    fn what_is_known_about_one_device_does_not_spread_to_the_other() {
+        // The low device's mode is refused, and the list swaps the two.
+        let swap: Event = (6_000, |stage| {
+            let [low, high, other] = pair();
+            stage.server.set_devices(vec![high, low, other]);
+        });
+        let leave: Event = (12_000, |stage| stage.server.go_away());
+        let (stage, _) = play_layout(&pair(), &[50.0; 12], refuse(1100), &[swap, leave]);
+        let low = stage.sent.iter().filter(|sent| sent.1 == 1);
+        let low: Vec<_> = low.copied().collect();
+        assert_eq!(low, [0, 5_000, 10_000].map(|at| (at, 1, None)));
+        assert_eq!(times_to(&stage, 2), [0, 1_000, 7_000, 8_000]);
+        let left =
+            "OpenRGB is away, so these devices couldn't be set to blue:\n  RAM (bus 2, 0x1a)";
+        assert_eq!(stage.said.last().unwrap(), left);
+    }
+
+    /// Lists these devices instead of the low one, beside the other two.
+    fn instead(stage: &Stage, low: Vec<Device>) {
+        let [_, high, other] = pair();
+        stage.server.set_devices([low, vec![high, other]].concat());
+    }
+
+    /// Checks that the low device is left out after `event`, for the reason `why`, until it's back.
+    /// Stopping before then leaves it blue only if it's `sure` which device it is.
+    #[track_caller]
+    fn check_left_out(event: fn(&mut Stage), why: &str, sure: bool) {
+        // It comes back with one more LED, which shows the whole load's colour.
+        let back: Event = (7_000, |stage| instead(stage, vec![ram(1, LOW, 3)]));
+        let events = [(2_000, event), back];
+        let (stage, _) = play_layout(&pair(), &[50.0; 14], Fault::None, &events);
+        let changed = "OpenRGB's list of devices changed, so Alien Light is reading it again.";
+        let left_out = format!(
+            "RAM (0x19) is left out, because {why}. Alien Light looks for it again when \
+             OpenRGB's list changes."
+        );
+        let follows = "RAM (0x19) follows the load again.";
+        assert_eq!(stage.said, [changed, &left_out, changed, follows]);
+        assert_eq!(times_to(&stage, 1)[..2], [0, 1_000]);
+        let returned = (10_000, vec![FULL, FULL, BUSY]);
+        assert_eq!(leds_to(&stage, 1)[2], returned);
+        // The rest go on, and the scale is still the whole layout's.
+        let high = [0, 1_000, 5_000, 6_000, 10_000, 11_000].map(|at| (at, vec![IDLE; 2]));
+        assert_eq!(leds_to(&stage, 2)[..6], high);
+
+        let (stage, _) = play_layout(&pair(), &[50.0; 7], Fault::None, &[(2_000, event)]);
+        let blue = [(7_000, IDLE.unwrap()); 2];
+        let expected = if sure { &blue[..] } else { &[] };
+        assert_eq!(colours_to(&stage, 1)[2..], *expected);
+        let left = "These devices couldn't be set to blue:\n  RAM (0x19)";
+        assert_eq!(stage.said.last().unwrap() == left, !sure);
+    }
+
+    #[test]
+    fn a_device_that_is_gone_is_left_out() {
+        let gone = |stage: &mut Stage| instead(stage, Vec::new());
+        check_left_out(gone, "OpenRGB no longer lists it", false);
+    }
+
+    const UNFIT: &str = "the layout's LEDs for it can't all be found on it now";
+
+    #[test]
+    fn a_device_with_too_few_leds_is_left_out_and_still_left_blue() {
+        let short = |stage: &mut Stage| instead(stage, vec![ram(1, LOW, 1)]);
+        check_left_out(short, UNFIT, true);
+    }
+
+    #[test]
+    fn a_device_without_the_zone_is_left_out_and_still_left_blue() {
+        let renamed = |stage: &mut Stage| {
+            let mut low = ram(1, LOW, 2);
+            low.zones[0].name = "Bar".to_owned();
+            instead(stage, vec![low]);
+        };
+        check_left_out(renamed, UNFIT, true);
+    }
+
+    #[test]
+    fn a_device_that_cannot_be_told_apart_is_left_out() {
+        let twin = |stage: &mut Stage| {
+            instead(stage, vec![ram(1, LOW, 2), ram(4, "bus 1, 0x19b", 2)]);
+        };
+        let why = "it can't be told apart from another device now";
+        check_left_out(twin, why, false);
+    }
+
+    #[test]
+    fn a_device_whose_parts_point_to_different_ones_is_left_out() {
+        let split = |stage: &mut Stage| {
+            let devices = vec![ram(1, "bus 3, 0x19", 2), ram(4, "bus 1, 0x20", 2)];
+            instead(stage, devices);
+        };
+        let why = "its parts in the layout point to different devices now";
+        check_left_out(split, why, false);
+    }
+
+    #[test]
+    fn a_device_is_never_taken_to_be_one_that_was_listed_beside_it() {
+        // Without the high device, its piece fits only the other one, which nothing may change.
+        let gone: Event = (2_000, |stage| {
+            let devices = vec![ram(1, LOW, 2), ram(3, OTHER, 2)];
+            stage.server.set_devices(devices);
+        });
+        let (stage, _) = play_layout(&pair(), &[50.0; 7], Fault::None, &[gone]);
+        let missing = "RAM (bus 2, 0x1a) is left out, because OpenRGB no longer lists it.";
+        assert!(stage.said[1].starts_with(missing), "{:?}", stage.said);
+        let left = "These devices couldn't be set to blue:\n  RAM (bus 2, 0x1a)";
+        assert_eq!(stage.said.last().unwrap(), left);
+
+        // Both move to where their pieces fit one device, so neither gets it.
+        let merge: Event = (2_000, |stage| {
+            let place = format!("bus 1, 0x19, {HIGH}");
+            stage.server.set_devices(vec![ram(4, &place, 2)]);
+        });
+        let (stage, _) = play_layout(&pair(), &[50.0; 7], Fault::None, &[merge]);
+        assert_eq!(leds_to(&stage, 4), []);
+        let unclear = stage.said.iter().filter(|said| said.contains("told apart"));
+        assert_eq!(unclear.count(), 2, "{:?}", stage.said);
+    }
+
+    #[test]
+    fn a_label_uses_the_layouts_piece_of_a_location_unless_it_is_not_enough() {
+        let labels = |parts: Vec<Part>, known: Vec<Device>, events: &[Event]| {
+            let plan = |found: &[_]| Plan::laid_out(parts, found).unwrap();
+            let (_, stage, counts) = play_plan(known, plan, &[50.0; 3], Fault::None, events, true);
+            let labels = counts.lines().skip(1).map(|line| line[5..].to_owned());
+            (stage, labels.collect::<Vec<_>>())
+        };
+        let nameless = |led| {
+            let mut part = part("", led, 0.0);
+            part.target.location = None;
+            part
+        };
+        // A second device with the name turns up, and only the location tells them apart.
+        let twin: Event = (1_200, |stage| {
+            let devices = vec![ram(1, LOW, 2), ram(2, HIGH, 2)];
+            stage.server.set_devices(devices);
+        });
+        for (second, label) in [
+            (part("0x19", 1, 9.0), "RAM (0x19)"),
+            (nameless(1), "RAM (bus 1, 0x19)"),
+        ] {
+            let parts = vec![nameless(0), second];
+            let (stage, found) = labels(parts, vec![ram(1, LOW, 2)], &[twin]);
+            assert_eq!(found, [label], "{:?}", stage.said);
+        }
+
+        // Another device's whole name is what the first one's label would be.
+        let mut known = pair().to_vec();
+        known[2].name = "RAM (0x19)".to_owned();
+        let mut other = nameless(0);
+        other.target.device = "RAM (0x19)".to_owned();
+        let (_, found) = labels(vec![part("0x19", 0, 9.0), other], known, &[]);
+        assert_eq!(found, ["RAM (bus 1, 0x19)", "RAM (0x19) (bus 2, 0x1ab)"]);
     }
 }
