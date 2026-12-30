@@ -12,7 +12,7 @@ Reserve Important for these. Everything else is a Nit at most.
 - **A privacy break.** Personal data in a log, or a network request the user hasn't turned on.
 - **A licence break.** A dependency or copied code that doesn't fit GPL-3.0-or-later, or ported code without its notice and source.
 - **A platform hazard.** Rust code that calls a shell, builds a path by joining strings, or puts a platform difference outside the one module that owns it.
-- **A test that can't fail.** An assertion that holds whatever the code does.
+- **A test that can't fail.** An assertion that holds whatever the code does. [Seeing tests fail](AGENTS.md#seeing-tests-fail) says how to tell.
 - **An unpinned tool.** A tool that isn't pinned, or a step that runs one outside the `justfile`.
 - **An unsafe workflow.** An action that isn't pinned to a commit, a permission wider than the job needs, or a secret that a pull request from a fork could reach.
 - **Weaker rules.** A change to this file or AGENTS.md that drops a rule without saying why.
