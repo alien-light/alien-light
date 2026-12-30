@@ -22,6 +22,7 @@ pub(crate) struct Asker {
 }
 
 /// Some LEDs of one device, as someone asked for them.
+#[derive(Clone)]
 pub(crate) struct Target {
     /// Who asked, which decides how a mistake is worded.
     pub(crate) asker: &'static Asker,

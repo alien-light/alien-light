@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use crate::{
     devices::{NONE_FOUND, PATIENCE, advice},
     layout::{self, Layout, Mistake, Part},
-    run::{find, list_names, no_such_device},
+    run::{Missing, find, list_names, name_at, no_such_device},
     target::Target,
     untrusted::clean,
 };
@@ -28,9 +28,24 @@ pub(crate) fn alone(path: &Path) -> Result<Vec<Part>> {
     without_mistakes(layout::read(path)?, None, None)
 }
 
-/// Compares a layout with the devices in `found`, and returns its parts. A mistake is an error.
-pub(crate) fn against(layout: Layout, found: &[Device]) -> Result<Vec<Part>> {
-    without_mistakes(layout, Some(found), None)
+/// Compares a layout with the devices in `found`, and returns its parts. A mistake is an error,
+/// which is [`Missing`] if missing devices are all that's wrong. `none` says why `found` is empty,
+/// if it is.
+pub(crate) fn against(layout: Layout, found: &[Device], none: &str) -> Result<Vec<Part>> {
+    if !found.is_empty() {
+        return without_mistakes(layout, Some(found), None);
+    }
+    let parts = without_mistakes(layout, None, Some(none))?;
+    // Without a part, there's no device to wait for.
+    if !parts.is_empty() {
+        bail!(Missing::new(parts.iter().map(device_name), none.to_owned()));
+    }
+    Ok(parts)
+}
+
+/// Names the device that a part needs, with the layout's piece of its location.
+fn device_name(part: &Part) -> String {
+    name_at(&part.target.device, part.target.location.as_deref())
 }
 
 /// Returns the parts if there are no mistakes in the file, between its parts, or against the
@@ -99,6 +114,10 @@ fn without_mistakes(
             let mut parts = missing.iter().flat_map(|(_, needed_by)| needed_by);
             let by_location = parts.any(|part| !find(found, &part.target.device).is_empty());
             write!(text, "\n\n{}", list_names(found, by_location))?;
+        }
+        if mistakes.len() == missing.len() {
+            let parts = missing.iter().flat_map(|(_, needed_by)| needed_by);
+            bail!(Missing::new(parts.map(|part| device_name(part)), text));
         }
         bail!(text);
     }

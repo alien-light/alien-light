@@ -172,10 +172,23 @@ fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() 
     ];
     for contents in mistakes {
         in_file("climb-real-mistakes", contents, |file| {
-            let found = error(run(&server, file, &[]).output().unwrap());
+            let found = error(run(&server, file, &["--wait", "0"]).output().unwrap());
             assert_eq!(found, error(check_file(server.port(), file)));
         });
     }
+    // Without `--wait 0`, a mistake in the file still ends it at once.
+    let wrong = layout(&[good.clone(), part("b", "Lamp", "Ring", "")]);
+    in_file("climb-no-wait", wrong, |file| {
+        let closed = with_openrgb_closed(|port| {
+            let mut command = alien_light();
+            command.args(["run", "--port", &port.to_string(), "--layout"]);
+            error(command.arg(file).output().unwrap())
+        });
+        assert_eq!(
+            closed,
+            with_openrgb_closed(|port| error(check_file(port, file)))
+        );
+    });
     let nothing = "size = [1, 1, 1]\npart = []";
     in_file("climb-no-parts", nothing, |file| {
         let found = error(run(&server, file, &[]).output().unwrap());
@@ -187,7 +200,7 @@ fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() 
     in_file("climb-no-devices", layout(&[good]), |file| {
         let start = |port: u16, devices: [&OsStr; 2]| {
             let mut command = alien_light();
-            command.args(["run", "--port", &port.to_string()]);
+            command.args(["run", "--wait", "0", "--port", &port.to_string()]);
             error(command.args(devices).output().unwrap())
         };
         let same = |port| {
