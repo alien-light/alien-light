@@ -15,28 +15,42 @@ use crate::{Climb, Colour, Load, colour_at, position};
 /// the code that sends must keep its own limit for each device.
 pub const UPDATE_GAP: Duration = Duration::from_millis(200);
 
-/// How long the fade from idle to full takes. A smaller change takes less, in proportion.
-pub(crate) const WHOLE_FADE: Duration = Duration::from_secs(2);
+/// How long the parts of a change take, which differ between a sweep and everything else.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Timing {
+    /// How long the fade from idle to full takes. A smaller change takes less, in proportion.
+    whole_fade: Duration,
+    /// How far back smoothing looks. The smoothed load is the median over this time.
+    ///
+    /// An average would have to be too slow for a real change before it hid a one-second spike.
+    smoothing: Duration,
+}
 
-/// Does what [`WHOLE_FADE`] does, for a sweep. Its path is longer than a climb's, so in the same
-/// time the light would move too fast.
-pub(crate) const WHOLE_SWEEP: Duration = Duration::from_secs(4);
+/// The timing for one colour, and for a climb without a sweep.
+pub(crate) const USUAL: Timing = Timing {
+    whole_fade: Duration::from_secs(2),
+    smoothing: Duration::from_millis(4_500),
+};
+
+/// The timing for a sweep.
+pub(crate) const SWEEP: Timing = Timing {
+    // Its path is longer than a climb's, so in the usual time the light would move too fast.
+    whole_fade: Duration::from_secs(5),
+    // Its fade is slower, so it has to start sooner to keep up with the load. A change shows once
+    // it has lasted for more than 1.2 seconds, so a spike of two readings does too.
+    smoothing: Duration::from_secs(2),
+};
 
 /// The most time that one update moves the colour by. After a long gap, such as sleep, the fade
 /// goes on from where it was instead of flashing to its end.
 const LONGEST_STEP: Duration = Duration::from_millis(400);
 
-/// How far back smoothing looks. The smoothed load is the median over this time.
+/// The share of [`Timing::smoothing`] that has to agree before a fade starts.
 ///
-/// An average would have to be too slow for a real change before it hid a one-second spike.
-const SMOOTHING: Duration = Duration::from_millis(4_500);
-
-/// The share of [`SMOOTHING`] that has to agree before a fade starts.
-///
-/// At half, a load that pulses evenly tips the median back and forth without end. At 0.6, a
-/// change has to last for 2.7 seconds, so a pulse of two readings doesn't show, and idle to full
-/// settles about 4.6 seconds after the first full reading. A higher share ignores longer pulses,
-/// and holds back a real change for as much longer.
+/// At half, a load that pulses evenly tips the median back and forth without end. At 0.6 of the
+/// usual smoothing, a change has to last for 2.7 seconds, so a pulse of two readings doesn't show,
+/// and idle to full settles about 4.6 seconds after the first full reading. A higher share ignores
+/// longer pulses, and holds back a real change for as much longer.
 const AGREEMENT: f32 = 0.6;
 
 /// The smallest change that starts a fade, as a share of the line from idle to full. Reaching
@@ -79,7 +93,7 @@ impl Fade {
     #[must_use]
     pub fn update(&mut self, load: Load, now: Duration) -> Option<Colour> {
         let same = |a, b| colour_at(a) == colour_at(b);
-        self.advance(load, now, WHOLE_FADE, same).map(colour_at)
+        self.advance(load, now, USUAL, same).map(colour_at)
     }
 
     /// Does what [`Fade::update`] does for LEDs that each have their own colour, and returns the
@@ -87,24 +101,26 @@ impl Fade {
     ///
     /// An LED's colour moves faster than the whole load's. So a fade goes on until the whole
     /// load's colour and every LED's are exactly the smoothed load's.
+    ///
+    /// Give it the same climb each time, because a sweep has its own smoothing.
     #[must_use]
     pub fn update_climb(&mut self, load: Load, now: Duration, climb: &Climb) -> Option<f32> {
         let same = |a, b| colour_at(a) == colour_at(b) && climb.colours(a).eq(climb.colours(b));
-        self.advance(load, now, climb.whole_fade(), same)
+        self.advance(load, now, climb.timing(), same)
     }
 
-    /// Returns the position to show now, if it's time for an update. `whole` is how long the fade
-    /// from idle to full takes. `same` says whether two positions look the same, which is what ends
-    /// a fade.
+    /// Returns the position to show now, if it's time for an update. `same` says whether two
+    /// positions look the same, which is what ends a fade.
     fn advance(
         &mut self,
         load: Load,
         now: Duration,
-        whole: Duration,
+        timing: Timing,
         same: impl Fn(f32, f32) -> bool,
     ) -> Option<f32> {
-        self.smoothing.add(load, now);
-        let target = self.smoothing.reached_by(0.5);
+        let window = timing.smoothing;
+        self.smoothing.add(load, now, window);
+        let target = self.smoothing.reached_by(0.5, window);
         self.target = target;
         let Some(shown) = self.shown else {
             self.shown = Some(target);
@@ -112,8 +128,8 @@ impl Fade {
             return Some(target);
         };
         // Enough of the recent loads are at least `low`, and enough are at most `high`.
-        let low = self.smoothing.reached_by(1.0 - AGREEMENT);
-        let high = self.smoothing.reached_by(AGREEMENT);
+        let low = self.smoothing.reached_by(1.0 - AGREEMENT, window);
+        let high = self.smoothing.reached_by(AGREEMENT, window);
         let far = low - shown >= LEAST_CHANGE || shown - high >= LEAST_CHANGE;
         let worth_it = self.moving || far || low >= 1.0 || high <= 0.0;
         if !worth_it || same(shown, target) {
@@ -129,7 +145,9 @@ impl Fade {
         if elapsed < UPDATE_GAP {
             return None;
         }
-        let step = elapsed.min(LONGEST_STEP).div_duration_f32(whole);
+        let step = elapsed
+            .min(LONGEST_STEP)
+            .div_duration_f32(timing.whole_fade);
         let next = target.clamp(shown - step, shown + step);
         self.shown = Some(next);
         self.moved_at = now;
@@ -138,7 +156,7 @@ impl Fade {
     }
 }
 
-/// The load's recent positions on the line of colours, which cover [`SMOOTHING`] in all.
+/// The load's recent positions on the line of colours, which cover [`Timing::smoothing`] in all.
 #[derive(Clone, Debug, Default)]
 struct Smoothing {
     /// Each position with how long it lasted, oldest first.
@@ -150,20 +168,20 @@ struct Smoothing {
 }
 
 impl Smoothing {
-    /// Adds a load, and forgets the ones that no longer count.
+    /// Adds a load, and forgets the ones that no longer count, which are from before `window`.
     ///
     /// Each load stands for the time since the one before. So after a long gap, such as sleep,
     /// the new load covers it all, and the old ones are gone. The first load stands for the time
     /// before it too. A GPU that comes or goes changes what the position measures, so that
     /// starts again in the same way.
-    fn add(&mut self, load: Load, now: Duration) {
+    fn add(&mut self, load: Load, now: Duration, window: Duration) {
         let position = position(load);
         if self.had_gpu != load.gpu.is_some() {
             self.recent.clear();
         }
-        let mut lasted = now.saturating_sub(self.seen).min(SMOOTHING);
+        let mut lasted = now.saturating_sub(self.seen).min(window);
         if self.recent.is_empty() {
-            lasted = SMOOTHING;
+            lasted = window;
         }
         self.had_gpu = load.gpu.is_some();
         self.seen = self.seen.max(now);
@@ -185,15 +203,15 @@ impl Smoothing {
         }
     }
 
-    /// The lowest position that covers `share` of the time, counting up from the lowest load. At
+    /// The lowest position that covers `share` of the `window`, counting up from the lowest load. At
     /// 0.5, that's the median.
-    fn reached_by(&self, share: f32) -> f32 {
+    fn reached_by(&self, share: f32, window: Duration) -> f32 {
         let mut sorted: Vec<_> = self.recent.iter().copied().collect();
         sorted.sort_by(|(a, _), (b, _)| a.total_cmp(b));
         let mut covered = Duration::ZERO;
         let reached = sorted.iter().find(|(_, time)| {
             covered += *time;
-            covered >= SMOOTHING.mul_f32(share)
+            covered >= window.mul_f32(share)
         });
         reached
             .or(sorted.last())
@@ -498,24 +516,44 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_sweep_takes_four_seconds_and_a_climb_two_and_both_end_exact() {
+    /// Plays each reading for a second to a climb, or to a sweep along x, and collects when each
+    /// update came and its LEDs' colours.
+    fn replay_climb(sweep: Option<Direction>, loads: &[f32]) -> Vec<(usize, Vec<Colour>)> {
         // A line along x, then one LED above it, so a sweep has a different path from a climb.
         let parts: [&[_]; 2] = [&[[0.0; 3], [90.0, 0.0, 0.0]], &[[0.0, 0.0, 60.0]]];
-        for (sweep, last) in [(None, 5_600), (Some(Direction::X), 7_600)] {
-            let climb = Climb::of_parts(&parts, sweep);
+        let climb = Climb::of_parts(&parts, sweep);
+        let mut fade = Fade::default();
+        let updates = (0..loads.len() * 1_000).step_by(200).filter_map(|time| {
+            let now = Duration::from_millis(time as u64);
+            let position = fade.update_climb(cpu(loads[time / 1_000]), now, &climb)?;
+            Some((time, climb.colours(position).collect()))
+        });
+        updates.collect()
+    }
+
+    #[test]
+    fn a_sweep_starts_sooner_and_takes_five_seconds_and_both_end_exact() {
+        // The jump comes at 1 second. Smoothing holds it back until it has lasted for more than
+        // 2.7 seconds, or 1.2 in a sweep, and the first step of the fade is one update later.
+        for (sweep, first, last) in [(None, 3_800, 5_600), (Some(Direction::X), 2_400, 7_200)] {
             for (from, to, end) in [(0.0, 100.0, FULL), (100.0, 0.0, IDLE)] {
-                let mut fade = Fade::default();
-                let updates = (0..20_000).step_by(200).filter_map(|time| {
-                    let load = cpu(if time < 1_000 { from } else { to });
-                    let position = fade.update_climb(load, Duration::from_millis(time), &climb)?;
-                    Some((time, climb.colours(position).collect::<Vec<_>>()))
-                });
-                let updates: Vec<_> = updates.collect();
-                // As without a layout, smoothing holds the first change back until 3.8 seconds.
-                assert_eq!(updates[1].0, 3_800, "{sweep:?}, {from} to {to}");
+                let updates = replay_climb(sweep, &[&[from][..], &[to; 19]].concat());
+                assert_eq!(updates[1].0, first, "{sweep:?}, {from} to {to}");
                 assert_eq!(updates.last(), Some(&(last, vec![end; 3])), "{sweep:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_spike_shows_in_a_sweep_only_from_two_readings() {
+        let spike = |count| [&[0.0; 5][..], &vec![100.0; count], &[0.0; 15]].concat();
+        let blue = vec![IDLE; 3];
+        for (sweep, count) in [(None, 2), (Some(Direction::X), 1)] {
+            let updates = replay_climb(sweep, &spike(count));
+            assert_eq!(updates, [(0, blue.clone())], "{sweep:?}, {count}");
+        }
+        let updates = replay_climb(Some(Direction::X), &spike(2));
+        assert!(updates.iter().any(|(_, colours)| *colours != blue));
+        assert_eq!(updates.last().unwrap().1, blue, "{updates:?}");
     }
 }
