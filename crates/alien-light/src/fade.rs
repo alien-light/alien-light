@@ -24,12 +24,16 @@ pub(crate) struct Timing {
     ///
     /// An average would have to be too slow for a real change before it hid a one-second spike.
     smoothing: Duration,
+    /// The share of that time that has to agree before a fade under way goes somewhere else. At
+    /// half, it follows the median.
+    turn: f32,
 }
 
 /// The timing for one colour, and for a climb without a sweep.
 pub(crate) const USUAL: Timing = Timing {
     whole_fade: Duration::from_secs(2),
     smoothing: Duration::from_millis(4_500),
+    turn: 0.5,
 };
 
 /// The timing for a sweep.
@@ -39,6 +43,9 @@ pub(crate) const SWEEP: Timing = Timing {
     // Its fade is slower, so it has to start sooner to keep up with the load. A change shows once
     // it has lasted for more than 1.2 seconds, so a spike of two readings does too.
     smoothing: Duration::from_secs(2),
+    // Its smoothing holds only two readings, so a load that alternates flips the median each time,
+    // sooner than a fade can end. It would then send updates for as long as that went on.
+    turn: AGREEMENT,
 };
 
 /// The most time that one update moves the colour by. After a long gap, such as sleep, the fade
@@ -120,7 +127,10 @@ impl Fade {
     ) -> Option<f32> {
         let window = timing.smoothing;
         self.smoothing.add(load, now, window);
-        let target = self.smoothing.reached_by(0.5, window);
+        // Keep heading for the same place while it's still among the loads that agree.
+        let least = self.smoothing.reached_by(1.0 - timing.turn, window);
+        let most = self.smoothing.reached_by(timing.turn, window);
+        let target = self.target.clamp(least, most);
         self.target = target;
         let Some(shown) = self.shown else {
             self.shown = Some(target);
@@ -516,17 +526,21 @@ mod tests {
         }
     }
 
-    /// Plays each reading for a second to a climb, or to a sweep along x, and collects when each
-    /// update came and its LEDs' colours.
-    fn replay_climb(sweep: Option<Direction>, loads: &[f32]) -> Vec<(usize, Vec<Colour>)> {
+    /// Plays each reading for 5 calls, `gap` milliseconds apart, to a climb or to a sweep along x.
+    /// Collects when each update came and its LEDs' colours.
+    fn replay_climb(
+        sweep: Option<Direction>,
+        gap: usize,
+        loads: &[f32],
+    ) -> Vec<(usize, Vec<Colour>)> {
         // A line along x, then one LED above it, so a sweep has a different path from a climb.
         let parts: [&[_]; 2] = [&[[0.0; 3], [90.0, 0.0, 0.0]], &[[0.0, 0.0, 60.0]]];
         let climb = Climb::of_parts(&parts, sweep);
         let mut fade = Fade::default();
-        let updates = (0..loads.len() * 1_000).step_by(200).filter_map(|time| {
-            let now = Duration::from_millis(time as u64);
-            let position = fade.update_climb(cpu(loads[time / 1_000]), now, &climb)?;
-            Some((time, climb.colours(position).collect()))
+        let updates = (0..loads.len() * 5).filter_map(|call| {
+            let now = Duration::from_millis((call * gap) as u64);
+            let position = fade.update_climb(cpu(loads[call / 5]), now, &climb)?;
+            Some((call * gap, climb.colours(position).collect()))
         });
         updates.collect()
     }
@@ -537,7 +551,7 @@ mod tests {
         // 2.7 seconds, or 1.2 in a sweep, and the first step of the fade is one update later.
         for (sweep, first, last) in [(None, 3_800, 5_600), (Some(Direction::X), 2_400, 7_200)] {
             for (from, to, end) in [(0.0, 100.0, FULL), (100.0, 0.0, IDLE)] {
-                let updates = replay_climb(sweep, &[&[from][..], &[to; 19]].concat());
+                let updates = replay_climb(sweep, 200, &[&[from][..], &[to; 19]].concat());
                 assert_eq!(updates[1].0, first, "{sweep:?}, {from} to {to}");
                 assert_eq!(updates.last(), Some(&(last, vec![end; 3])), "{sweep:?}");
             }
@@ -549,11 +563,30 @@ mod tests {
         let spike = |count| [&[0.0; 5][..], &vec![100.0; count], &[0.0; 15]].concat();
         let blue = vec![IDLE; 3];
         for (sweep, count) in [(None, 2), (Some(Direction::X), 1)] {
-            let updates = replay_climb(sweep, &spike(count));
+            let updates = replay_climb(sweep, 200, &spike(count));
             assert_eq!(updates, [(0, blue.clone())], "{sweep:?}, {count}");
         }
-        let updates = replay_climb(Some(Direction::X), &spike(2));
+        let updates = replay_climb(Some(Direction::X), 200, &spike(2));
         assert!(updates.iter().any(|(_, colours)| *colours != blue));
         assert_eq!(updates.last().unwrap().1, blue, "{updates:?}");
+    }
+
+    #[test]
+    fn a_sweep_settles_while_a_load_goes_up_and_down_too_quickly_to_follow() {
+        // Each starts with two high readings, which start a fade. The last one then holds low for
+        // two, so it goes back to blue and stays there.
+        for (pulse, end) in [
+            (&[0.0, 100.0][..], FULL),
+            (&[0.0, 100.0, 100.0], FULL),
+            (&[0.0, 0.0, 100.0], IDLE),
+        ] {
+            let loads = [&[0.0, 100.0, 100.0], &*pulse.repeat(30)].concat();
+            for gap in 200..=203 {
+                let updates = replay_climb(Some(Direction::X), gap, &loads);
+                let (last, colours) = updates.last().unwrap();
+                assert!(*last < 12_000, "{pulse:?}, {gap}: still going at {last}");
+                assert_eq!(*colours, [end; 3], "{pulse:?}, {gap}");
+            }
+        }
     }
 }
