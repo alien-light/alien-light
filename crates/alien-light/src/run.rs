@@ -107,10 +107,10 @@ fn list_names(found: &[Device]) -> String {
     )
 }
 
-/// What to say when no device has this name.
-pub(crate) fn no_such_device(found: &[Device], name: &str) -> String {
+/// What to say when no device has this name, where `so` says what that stopped, if anything.
+pub(crate) fn no_such_device(found: &[Device], name: &str, so: &str) -> String {
     format!(
-        "No device is named {}, so nothing has changed. Use a name exactly as it's listed. {}",
+        "No device is named {}{so}. Use a name exactly as it's listed. {}",
         clean(name),
         list_names(found)
     )
@@ -134,7 +134,7 @@ fn choose(found: &[Device], names: &[&String]) -> Result<Vec<Device>> {
         }
         let matching = find(found, name);
         if matching.is_empty() {
-            bail!(no_such_device(found, name));
+            bail!(no_such_device(found, name, ", so nothing has changed"));
         }
         let name = clean(name);
         let (which, it) = match matching.len() {

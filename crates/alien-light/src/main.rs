@@ -1,5 +1,6 @@
 //! The `alien-light` program, which shows what Alien Light can see from a terminal, makes the
-//! devices you name follow the load, and lights chosen LEDs so you can see where they are.
+//! devices you name follow the load, lights chosen LEDs so you can see where they are, and checks a
+//! layout, which is a file that says where they are.
 //!
 //! The names it prints come from outside, so it treats them as untrusted.
 #![warn(
@@ -12,28 +13,62 @@
     clippy::unwrap_used
 )]
 
+mod check;
 mod complete;
 mod devices;
 mod identify;
+mod layout;
 mod load;
 mod meter;
 mod run;
+mod target;
 mod untrusted;
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use anyhow::{Context, Result, bail};
-use clap::{Arg, ArgAction, Command, value_parser};
-use identify::{Leds, Target};
+use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, value_parser};
+use target::{Leds, Target};
 
 /// The port OpenRGB's server uses unless someone changes it.
 const OPENRGB_PORT: &str = "6742";
 /// What `--skill` prints, which tells an agent how to use the program.
 const MANUAL: &str = include_str!("../SKILL.md");
 
-fn main() -> Result<()> {
+/// The exit code of `check` for a file that's fine by itself, but wasn't compared with the devices.
+const NOT_COMPARED: u8 = 3;
+
+fn main() -> Result<ExitCode> {
     complete::answer();
     let matches = cli().get_matches();
+    if let Some(("check", arguments)) = matches.subcommand() {
+        return check(arguments);
+    }
+    run_command(&matches).map(|()| ExitCode::SUCCESS)
+}
+
+fn check(arguments: &ArgMatches) -> Result<ExitCode> {
+    let port = arguments
+        .get_one("port")
+        .context("--port should have a default")?;
+    let file: &PathBuf = arguments
+        .get_one("file")
+        .context("the file should be required")?;
+    let report = check::run(file, *port)?;
+    printed(io::stdout().lock().write_all(report.text.as_bytes()))?;
+    Ok(if report.compared {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(NOT_COMPARED)
+    })
+}
+
+/// Runs any command but `check`, whose exit code can say more.
+fn run_command(matches: &ArgMatches) -> Result<()> {
     let output = match matches.subcommand() {
         None if matches.get_flag("skill") => MANUAL.to_owned(),
         Some(("devices", arguments)) => {
@@ -61,6 +96,7 @@ fn main() -> Result<()> {
                 .context("--port should have a default")?;
             let text = |name| arguments.get_one::<String>(name).cloned();
             let target = Target {
+                asker: &identify::ASKER,
                 device: text("device").context("--device should be required")?,
                 location: text("location"),
                 zone: text("zone").context("--zone should be required")?,
@@ -138,7 +174,17 @@ fn cli() -> Command {
         .help("The LEDs to light, counted from 0 in the zone, such as `0-7` or `3`");
     let identify = Command::new("identify")
         .about("Light only the LEDs you choose, from blue to red, until you press Ctrl+C")
-        .args([one_device, location, zone, leds, port]);
+        .args([one_device, location, zone, leds, port.clone()]);
+    let file = Arg::new("file")
+        .value_name("FILE")
+        .required(true)
+        .value_parser(value_parser!(PathBuf))
+        // Tab in bash and PowerShell would insert a file's name without quoting it.
+        .value_hint(ValueHint::Other)
+        .help("The layout, which is a TOML file that says where the LEDs are");
+    let check = Command::new("check")
+        .about("Say what's wrong with a layout of where the LEDs are, without changing any device")
+        .args([file, port]);
     let skill = Arg::new("skill")
         .long("skill")
         .action(ArgAction::SetTrue)
@@ -150,7 +196,7 @@ fn cli() -> Command {
         .arg(skill)
         .args_conflicts_with_subcommands(true)
         .arg_required_else_help(true)
-        .subcommands([devices, load, run, identify])
+        .subcommands([devices, load, run, identify, check])
 }
 
 /// Checks that printing worked. A reader that closes the pipe early, as `head` does, has seen

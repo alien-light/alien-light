@@ -1,0 +1,70 @@
+# A layout says where the LEDs in a space are. It can be any space, and this one is a PC, which is
+# what Alien Light works with today. The names are made up, so copy this file and change them. Check your
+# copy with `alien-light check pc-layout.toml`, which changes no lights.
+
+# Choose where to stand, and keep to it for every position. For a PC, look through the glass. For a
+# room, you might stand in the doorway, and measure from the floor at the left end of that wall.
+# Every number is in millimetres, from the corner that's lowest, furthest left, and nearest you:
+#   x runs from left to right.
+#   y runs away from you.
+#   z runs up.
+# The size is the furthest that x, y, and z go. A part can't be outside it.
+size = [420, 270, 380]
+
+# Write a [[part]] for each group of LEDs, in any order. `name` is for you, and shows in messages.
+# `device` and `zone` are names exactly as `alien-light devices` lists them. `leds` is the first and
+# last LED, counted from 0 in the zone. `alien-light identify` lights them, so you can see which they
+# are. You can leave LEDs out, but don't put one in two parts.
+#
+# Each part has one shape: a line, a ring, or a point.
+
+# A ring spreads its LEDs evenly round a circle.
+#   facing     The side you look at the ring from:
+#                "-y"  from where you stand     "y"   from the far side
+#                "x"   from the right           "-x"  from the left
+#                "z"   from above               "-z"  from below
+#   start      Where the first LED is, in degrees clockwise as you see it from that side.
+#              On an upright ring, 0 is straight up, 90 is 3 o'clock, and 180 is the bottom.
+#              On a ring that lies flat, 0 is towards x, which is to your right. So 90 is towards
+#              you if you look from above, and away from you if you look from below.
+#   clockwise  Whether the LEDs run clockwise as you see them from that side.
+[[part]]
+name = "top fan, inner ring"
+device = "Example Fan Hub"
+zone = "Channel 1"
+leds = [0, 7]
+ring = { centre = [97, 81, 339], radius = 22, facing = "z", start = 90, clockwise = true }
+
+[[part]]
+name = "back fan, inner ring"
+device = "Example Fan Hub"
+zone = "Channel 2"
+leds = [0, 7]
+ring = { centre = [15, 135, 250], radius = 22, facing = "x", start = 180, clockwise = false }
+
+# A line spreads its LEDs evenly from the first LED to the last. It can run in any direction.
+# These two devices share a name, so each needs a `location`: any piece of the one that
+# `alien-light devices` shows, if no other device with that name has it.
+[[part]]
+name = "memory stick 1"
+device = "Example Memory"
+location = "address 0x19"
+zone = "Stick"
+leds = [0, 11]
+line = { from = [190, 120, 240], to = [190, 120, 375] }
+
+[[part]]
+name = "memory stick 2"
+device = "Example Memory"
+location = "address 0x1a"
+zone = "Stick"
+leds = [0, 11]
+line = { from = [200, 120, 375], to = [200, 120, 240] }
+
+# A point puts all its LEDs in one place, for one LED, or a group too small to matter.
+[[part]]
+name = "graphics card logo"
+device = "Example Graphics Card"
+zone = "Logo"
+leds = [0, 3]
+point = [230, 40, 150]

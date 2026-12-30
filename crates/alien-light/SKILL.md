@@ -1,6 +1,6 @@
 ---
 name: alien-light
-description: Makes a PC's RGB devices follow how hard the PC is working, through OpenRGB. Use when someone wants to list their RGB devices, see the PC's load as a colour, make devices follow the load, or find out which LEDs are where with the alien-light program.
+description: Makes a PC's RGB devices follow how hard the PC is working, through OpenRGB. Use when someone wants to list their RGB devices, see the PC's load as a colour, make devices follow the load, find out which LEDs are where, or write and check a layout of where the LEDs are, with the alien-light program.
 ---
 
 # Alien Light
@@ -16,8 +16,9 @@ It needs OpenRGB 1.0 or later, running on the same computer with its server star
 3. `alien-light run --dry-run` prints a line for each colour it would send, and sends nothing. It runs until it's stopped, and is quiet while the colour stays the same. It doesn't need OpenRGB.
 4. `alien-light run --device 'Example Fan Hub'` makes that device follow the load. Repeat `--device` for more names. It prints how many updates each device got once it's stopped.
 5. `alien-light identify --device 'Example Fan Hub' --zone 'Channel 1' --leds 0-7` lights only those LEDs, so a person can say where they are. It runs until it's stopped. They run from blue at the first to red at the last, and a single LED is blue. The rest of that device goes dark, and no other device changes. Take the zone's name and its number of LEDs from `alien-light devices --json`. `--leds` counts from 0 in the zone and includes both ends, or takes one number, such as `3`. If devices share a name, add a piece of the location that only one of them has, as in `alien-light identify --device 'Example Memory' --location 'address 0x19' --zone 'Example Zone' --leds 3`.
+6. `alien-light check pc-layout.toml` says what's wrong with a layout, which is a file of where the LEDs are, or that it's fine. It changes no device, and compares the layout with the devices if OpenRGB is running. No other command uses a layout yet.
 
-If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices --port 6743`, `alien-light run --port 6743 --device 'Example Fan Hub'`, and `alien-light identify --port 6743 --device 'Example Fan Hub' --zone 'Channel 1' --leds 0`.
+If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices --port 6743`, `alien-light run --port 6743 --device 'Example Fan Hub'`, `alien-light identify --port 6743 --device 'Example Fan Hub' --zone 'Channel 1' --leds 0`, or `alien-light check --port 6743 pc-layout.toml`.
 
 ## Rules
 
@@ -39,8 +40,50 @@ It says on stderr when it loses OpenRGB, leaves a device out, or can't read a GP
 
 `identify` does none of this. It sends its colours once, and ends if it loses OpenRGB. If the LEDs go out, such as after the PC sleeps or OpenRGB rescans, stop it and run it again.
 
+## The layout that `check` reads
+
+A layout is for any space, such as a PC or a room. A PC is what Alien Light works with today.
+
+Choose where to stand, and keep to it for every position. x runs from left to right, y away from you, and z up, in millimetres from the corner that's lowest, furthest left, and nearest you. For a PC, look through the glass. For a room, stand in the doorway.
+
+It's a TOML file. It can be up to 256 KiB, with up to 500 parts and 10,000 LEDs. A part's `name`, `device`, `zone`, and `location` can each have up to 500 characters.
+
+```toml
+size = [420, 270, 380]
+
+[[part]]
+name = "top fan, inner ring"
+device = "Example Fan Hub"
+zone = "Channel 1"
+leds = [0, 7]
+ring = { centre = [97, 81, 339], radius = 22, facing = "z", start = 90, clockwise = true }
+
+[[part]]
+name = "memory stick 1"
+device = "Example Memory"
+location = "address 0x19"
+zone = "Stick"
+leds = [0, 11]
+line = { from = [190, 120, 240], to = [190, 120, 375] }
+```
+
+- **`size`** is how wide, deep, and high the space is. Every LED has to be inside it.
+- **`name`** is for the person, and errors use it.
+- **`device`, `zone`, and `leds`** are what `identify` takes. `leds` is the first and last LED. An LED can't be in two parts, but it can be in none.
+- **`location`** is needed only if devices share a name. Use a piece that stays the same after a restart, such as `address 0x19`.
+- **Each part has one shape.** `line` spreads its LEDs from the first at `from` to the last at `to`. `ring` spreads them round a circle. `point`, as in `point = [230, 40, 150]`, puts them all in one place.
+- **`facing`** is the side the ring is seen from: `-y` from where you stand, `y` from the far side, `x` from the right, `-x` from the left, `z` from above, and `-z` from below.
+- **`start`** is the first LED's angle in degrees, and **`clockwise`** is which way the LEDs run, both as seen from that side. On an upright ring, 0 is straight up and 90 is 3 o'clock. On a flat one, 0 is towards x, which is to your right. So 90 is towards you from above, and away from you from below.
+
 ## Errors
 
-An error is a message on stderr that says what happened and what to do, such as "OpenRGB isn't running, or its server is off. Start OpenRGB, then choose Start Server on its SDK Server tab." The exit code is 1, or 2 for a wrong argument. An empty list of devices isn't an error for `alien-light devices`.
+An error is a message on stderr that says what happened and what to do, such as "OpenRGB isn't running, or its server is off. Start OpenRGB, then choose Start Server on its SDK Server tab." The exit code is 1, or 2 for a wrong argument. `check` has its own:
+
+- **0:** the file is fine, and fits the devices.
+- **1:** the file has mistakes, or can't be read. stderr lists up to 20, each with its part's name. If the devices weren't checked, it says that too.
+- **2:** an argument is wrong.
+- **3:** the file is fine by itself, but the devices weren't checked. stdout says why, such as OpenRGB being closed. Correct that, and check again before you rely on the file.
+
+An empty list of devices isn't an error for `alien-light devices`.
 
 `alien-light --skill` prints this manual.

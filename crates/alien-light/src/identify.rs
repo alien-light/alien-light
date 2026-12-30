@@ -4,57 +4,32 @@
 
 use std::{
     io::Write,
-    iter,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
 use alien_light::{Colour, IDLE, UPDATE_GAP, colour_at};
-use alien_light_openrgb::{Client, Device, Error, ErrorKind, Zone};
-use anyhow::{Context, Result, bail};
+use alien_light_openrgb::{Client, Device, Error, ErrorKind};
+use anyhow::{Context, Result};
 
 use crate::{
-    devices::{NONE_FOUND, PATIENCE, explain},
-    run::{Problem, SETTLED, check, find, no_such_device, stop_flag},
+    devices::{PATIENCE, explain},
+    run::{SETTLED, check, find, stop_flag},
+    target::{Asker, Leds, Target},
     untrusted::clean,
 };
 
 /// How many more times to try to leave the device blue while OpenRGB's list keeps changing.
 const TRIES: usize = 3;
 
-/// The LEDs to light, as someone asked for them.
-pub(crate) struct Target {
-    /// The device's name.
-    pub(crate) device: String,
-    /// A piece of the device's location, which tells apart devices that share a name.
-    pub(crate) location: Option<String>,
-    /// The name of one of its zones.
-    pub(crate) zone: String,
-    pub(crate) leds: Leds,
-}
-
-/// The first and last LED, counted from 0 in the zone. The first is never after the last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Leds {
-    first: u32,
-    last: u32,
-}
-
-impl Leds {
-    /// Reads a range, such as `0-7`, or one number.
-    pub(crate) fn parse(text: &str) -> Result<Self, String> {
-        let (first, last) = text.split_once('-').unwrap_or((text, text));
-        let (Ok(first), Ok(last)) = (first.parse(), last.parse()) else {
-            return Err("use a range such as 0-7, or one number such as 3".to_owned());
-        };
-        if first > last {
-            return Err(format!(
-                "the range runs backwards, so use {last}-{first} instead"
-            ));
-        }
-        Ok(Self { first, last })
-    }
-}
+/// Words a mistake for someone at the command line.
+pub(crate) const ASKER: Asker = Asker {
+    so: ", so nothing has changed",
+    and: ", and nothing has changed",
+    location: "--location",
+    leds: "--leds",
+    only_led: "--leds 0",
+};
 
 /// Lights the LEDs until someone stops the program, then leaves the device blue.
 pub(crate) fn run(port: u16, target: &Target, out: impl Write) -> Result<()> {
@@ -67,48 +42,6 @@ pub(crate) fn run(port: u16, target: &Target, out: impl Write) -> Result<()> {
 }
 
 impl Target {
-    /// Finds the one device that's meant.
-    fn find<'a>(&self, found: &'a [Device]) -> Result<&'a Device> {
-        if found.is_empty() {
-            bail!(NONE_FOUND);
-        }
-        let named = find(found, &self.device);
-        if named.is_empty() {
-            bail!(no_such_device(found, &self.device));
-        }
-        let mut fitting = named.clone();
-        if let Some(piece) = &self.location {
-            // Go by what `alien-light devices` shows. A whole location comes first, because it can
-            // also be a piece of another, as `/dev/hidraw1` is of `/dev/hidraw10`.
-            fitting.retain(|device| clean(&device.location) == *piece);
-            if fitting.is_empty() {
-                fitting.clone_from(&named);
-                fitting.retain(|device| clean(&device.location).contains(piece));
-            }
-        }
-        if let [device] = fitting[..] {
-            return Ok(device);
-        }
-        let name = clean(&self.device);
-        let count = fitting.len();
-        let locations = named.iter().map(|device| clean(&device.location));
-        let locations = locations.collect::<Vec<_>>().join("\n  ");
-        match self.location.as_deref().map(clean) {
-            None => bail!(
-                "{count} devices are named {name}, so nothing has changed. Choose one with \
-                 --location and a piece of its location. They're at:\n  {locations}"
-            ),
-            Some(piece) if fitting.is_empty() => bail!(
-                "No device named {name} has {piece} in its location, so nothing has changed. Use \
-                 a piece of a location that's listed:\n  {locations}"
-            ),
-            Some(piece) => bail!(
-                "{count} devices named {name} have {piece} in their location, so nothing has \
-                 changed. Use a piece that only one of these has:\n  {locations}"
-            ),
-        }
-    }
-
     /// Finds the device in a newer list, or `None` if it can't be told for sure, or can't be
     /// changed now.
     ///
@@ -129,68 +62,7 @@ impl Target {
     /// Works out a colour for each of the device's LEDs, in order: from blue to red for the ones
     /// to light, and dark for the rest.
     fn colours(&self, device: &Device) -> Result<Vec<[u8; 3]>> {
-        let name = clean(&device.name);
-        match check(device) {
-            Ok(_) => {}
-            Err(Problem::NoLeds) => bail!(
-                "{name} has no LEDs, so nothing has changed. Set how many it has in OpenRGB, or \
-                 choose another device."
-            ),
-            Err(_) => bail!(
-                "{name} has no mode that Alien Light can set each LED's colour in, so nothing has \
-                 changed. Choose another device."
-            ),
-        }
-        let zones = &device.zones;
-        let mut matching = zones.iter().enumerate();
-        let mut matching = iter::from_fn(|| matching.find(|(_, zone)| zone.name == self.zone));
-        let zone_name = clean(&self.zone);
-        let Some((place, zone)) = matching.next() else {
-            bail!(
-                "{name} has no zone named {zone_name}, so nothing has changed. Use a name exactly \
-                 as it's listed. {}",
-                list_zones(zones)
-            );
-        };
-        if matching.next().is_some() {
-            bail!(
-                "{name} has more than one zone named {zone_name}, so nothing has changed. Choose a \
-                 zone with a name of its own. {}",
-                list_zones(zones)
-            );
-        }
-        let Some(end) = zone.led_count.checked_sub(1) else {
-            bail!(
-                "{zone_name} has no LEDs, so nothing has changed. Set how many it has in OpenRGB, \
-                 or choose another zone. {}",
-                list_zones(zones)
-            );
-        };
-        if self.leds.last > end {
-            let (unit, fix) = if end == 0 {
-                ("LED", "--leds 0".to_owned())
-            } else {
-                ("LEDs", format!("--leds with numbers from 0 to {end}"))
-            };
-            bail!(
-                "{zone_name} has {} {unit}, so nothing has changed. Use {fix}.",
-                zone.led_count
-            );
-        }
-        // OpenRGB puts the zones' LEDs one after another, but counts only one LED of a zone whose
-        // size is for effects alone. So where a zone starts is known only if the counts add up.
-        let count = |zones: &[Zone]| -> u64 { zones.iter().map(|z| u64::from(z.led_count)).sum() };
-        let total = count(zones);
-        if total != u64::from(device.led_count) {
-            bail!(
-                "OpenRGB gives {name} {} LEDs, but its zones add up to {total}. So Alien Light \
-                 can't tell which ones are in {zone_name}, and nothing has changed. Check the size \
-                 of each zone in OpenRGB, or choose another device.",
-                device.led_count
-            );
-        }
-        let before = count(zones.get(..place).unwrap_or_default());
-        let first = usize::try_from(before.saturating_add(self.leds.first.into()))?;
+        let first = self.first_led(device)?;
         // The number of steps from the first to the last, which is 0 for a single LED.
         let steps = u16::try_from(self.leds.last.saturating_sub(self.leds.first))?;
         let mut colours = vec![[0; 3]; device.led_count.into()];
@@ -199,17 +71,6 @@ impl Target {
         }
         Ok(colours)
     }
-}
-
-fn list_zones(zones: &[Zone]) -> String {
-    if zones.is_empty() {
-        return "OpenRGB gives it no zones, so choose another device.".to_owned();
-    }
-    let zones = zones.iter().map(|zone| clean(&zone.name));
-    format!(
-        "Its zones are:\n  {}",
-        zones.collect::<Vec<_>>().join("\n  ")
-    )
 }
 
 fn channels(colour: Colour) -> [u8; 3] {
@@ -320,7 +181,7 @@ mod tests {
     use alien_light_openrgb::Client;
     use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
 
-    use super::{Leds, Target, light};
+    use super::{ASKER, Leds, Target, light};
 
     // From DESIGN.md, and halfway between each two of them.
     const IDLE: [u8; 3] = [0x2a, 0x5c, 0xff];
@@ -346,6 +207,7 @@ mod tests {
 
     fn target(device: &str, location: Option<&str>, zone: &str, leds: &str) -> Target {
         Target {
+            asker: &ASKER,
             device: device.to_owned(),
             location: location.map(str::to_owned),
             zone: zone.to_owned(),

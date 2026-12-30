@@ -16,6 +16,7 @@ fn skill_prints_the_manual_and_no_arguments_shows_the_help() {
         "  load ",
         "  run ",
         "  identify ",
+        "  check ",
         "--skill",
     ] {
         assert!(help.contains(part), "{part}: {help}");
