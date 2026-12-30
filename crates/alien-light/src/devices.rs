@@ -38,7 +38,7 @@ pub(crate) fn explain(error: Error) -> anyhow::Error {
 }
 
 /// Says what happened, then what to do.
-fn advice(error: &Error) -> &'static str {
+pub(crate) fn advice(error: &Error) -> &'static str {
     match error.kind() {
         ErrorKind::NotRunning => {
             "OpenRGB isn't running, or its server is off. Start OpenRGB, then choose Start Server \

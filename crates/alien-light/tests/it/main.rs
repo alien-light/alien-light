@@ -1,5 +1,6 @@
 //! Runs the built program, with a fake OpenRGB server where it needs one.
 
+mod check;
 mod complete;
 mod failures;
 mod identify;

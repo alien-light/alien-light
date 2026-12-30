@@ -20,7 +20,7 @@ fn identify(server: &FakeServer, arguments: &[&str]) -> Command {
 
 /// Devices whose IDs count from 1, from lines such as `Hub @ USB 1: Ring 8, One 1 = 9`. That gives
 /// a name, a location, the size of each zone, and how many LEDs the device has.
-fn list(lines: &str) -> Vec<Device> {
+pub(crate) fn list(lines: &str) -> Vec<Device> {
     let device = |(id, line): (u32, &str)| {
         let (name, rest) = line.trim().split_once(" @ ").unwrap();
         let (location, rest) = rest.split_once(": ").unwrap();

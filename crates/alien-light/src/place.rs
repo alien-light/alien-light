@@ -122,8 +122,11 @@ mod tests {
         let count = u16::try_from(expected.len()).unwrap();
         let found: Vec<_> = shape.positions(count).collect();
         let pairs = found.iter().flatten().zip(expected.iter().flatten());
-        let close = pairs.map(|(a, b)| (a - b).abs() < 1e-6).all(|near| near);
-        assert!(close, "{shape:?}\n{found:?}\n{expected:?}");
+        let mut pairs = pairs.map(|(a, b)| (a - b).abs());
+        assert!(
+            pairs.all(|gap| gap < 1e-6),
+            "{shape:?}\n{found:?}\n{expected:?}"
+        );
         assert_eq!(found.len(), expected.len());
     }
 

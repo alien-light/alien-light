@@ -21,8 +21,10 @@ clap = { workspace = true, features = [
 clap_complete = { workspace = true, features = ["unstable-dynamic"], default-features = false }
 ctrlc = { workspace = true, features = ["termination"] }
 nvml-wrapper.workspace = true
+serde = { workspace = true, features = ["derive", "std"], default-features = false }
 serde_json = { workspace = true, features = ["std"], default-features = false }
 sysinfo = { workspace = true, features = ["system"], default-features = false }
+toml = { workspace = true, features = ["parse", "serde", "std"], default-features = false }
 
 [dev-dependencies]
 alien-light-openrgb-fake.workspace = true
