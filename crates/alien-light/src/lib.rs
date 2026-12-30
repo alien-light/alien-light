@@ -9,7 +9,7 @@ mod place;
 
 use std::fmt;
 
-pub use climb::{Climb, ends};
+pub use climb::{Climb, Direction, Ends};
 pub use fade::{Fade, UPDATE_GAP};
 pub use place::{Facing, Point, ROUNDING, Shape};
 

@@ -52,12 +52,10 @@
   when: done
   done-when: A file names each part, such as the top fan's inner ring, and gives each LED a position. Load climbs from the bottom of the case to the top
 
-# Now
-
 - id: sweep
   title: Load sweeps along the bottom, up, and back along the top
   why: LEDs at one height all change together, so fans that lie flat side by side show no movement
-  when: now
+  when: done
   done-when: With one option, load runs along the lowest LEDs from one end to the other, climbs, and runs back along the highest ones. Without it, load climbs as before
 
 # Next

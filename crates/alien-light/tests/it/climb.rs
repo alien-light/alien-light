@@ -80,6 +80,53 @@ fn a_layout_cannot_go_with_a_device() {
 }
 
 #[test]
+fn a_dry_run_sweeps_in_the_direction_given() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    // These are level, so only a sweep along y tells the ends apart.
+    let line = "leds = [0, 7]\nline = { from = [1, 1, 1], to = [1, 40, 1] }";
+    let file = layout(&[part("strip", "Hub", "Strip", line)]);
+    let lines: Vec<String> = in_file("climb-sweep", file, |file| {
+        let mut command = run(&server, file, &["--dry-run", "--sweep", "-y"]);
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let lines = lines.take(2).collect::<Result<_, _>>();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        lines.unwrap()
+    });
+    assert_eq!(lines[1].matches('#').count(), 2, "{lines:?}");
+    assert_eq!(server.connections(), 0);
+}
+
+#[test]
+fn a_wrong_sweep_sends_nothing_and_says_why() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let port = server.port().to_string();
+    let file = ["--layout", "unread.toml"];
+    let hub = ["--device", "Fan Hub"];
+    let directions = "[possible values: x, -x, y, -y]";
+    for (with, sweep, reason) in [
+        (&file[..], &["--sweep", "z"][..], directions),
+        (&file, &["--sweep", "-z"], directions),
+        (&file, &["--sweep=X"], directions),
+        (&file, &["--sweep="], directions),
+        (&file, &["--sweep", "--dry-run"], directions),
+        (&[], &["--sweep", "x"], "--layout <FILE>"),
+        (&[], &["--sweep", "-x", "--dry-run"], "--layout <FILE>"),
+        (&hub, &["--sweep", "x"], "cannot be used with"),
+    ] {
+        let arguments = [&["run", "--port", &port], with, sweep].concat();
+        let output = alien_light().args(arguments).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{sweep:?}: {errors}");
+        assert!(errors.contains(reason), "{sweep:?}: {errors}");
+        assert!(output.stdout.is_empty());
+    }
+    assert_eq!(server.connections(), 0);
+}
+
+#[test]
 fn a_mistake_stops_a_dry_run_and_reads_as_it_does_in_a_check() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let outside = "leds = [0, 9]\npoint = [1, 1, 201]";

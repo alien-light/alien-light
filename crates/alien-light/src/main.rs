@@ -30,8 +30,13 @@ use std::{
     process::ExitCode,
 };
 
+use alien_light::Direction;
 use anyhow::{Context, Result, bail};
-use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, value_parser};
+use clap::{
+    Arg, ArgAction, ArgMatches, Command, ValueHint,
+    builder::{PossibleValuesParser, TypedValueParser},
+    value_parser,
+};
 use target::{Leds, Target};
 
 /// The port OpenRGB's server uses unless someone changes it.
@@ -81,15 +86,16 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
         Some(("run", arguments)) => {
             let out = io::stdout().lock();
             let layout = arguments.get_one::<PathBuf>("layout");
+            let sweep = arguments.get_one("sweep").copied();
             if arguments.get_flag("dry-run") {
                 let parts = layout.map(|file| check::alone(file)).transpose()?;
-                return printed(load::dry_run(&parts.unwrap_or_default(), out)?);
+                return printed(load::dry_run(&parts.unwrap_or_default(), sweep, out)?);
             }
             let port = arguments
                 .get_one("port")
                 .context("--port should have a default")?;
             if let Some(file) = layout {
-                return printed(run::climb(*port, file, out)?);
+                return printed(run::climb(*port, file, sweep, out)?);
             }
             let names = arguments.get_many("device").unwrap_or_default();
             let names: Vec<&String> = names.collect();
@@ -162,9 +168,30 @@ fn cli() -> Command {
             "Change the devices in this layout, so the load climbs from its lowest LEDs to its \
              highest",
         );
+    let sweep = Arg::new("sweep")
+        .long("sweep")
+        .value_name("DIRECTION")
+        // These are spelled as a ring's `facing` is in a layout. Without this, `-x` would be taken for an option.
+        .allow_hyphen_values(true)
+        .requires("layout")
+        // Clap drops what an option requires if something else given conflicts with that.
+        .conflicts_with("device")
+        .value_parser(
+            PossibleValuesParser::new(["x", "-x", "y", "-y"]).try_map(|given| match &*given {
+                "x" => Ok(Direction::X),
+                "-x" => Ok(Direction::MinusX),
+                "y" => Ok(Direction::Y),
+                "-y" => Ok(Direction::MinusY),
+                _ => Err("this direction isn't built yet"),
+            }),
+        )
+        .help(
+            "Make the load run this way along the layout's lowest LEDs, climb, and run back along \
+             the highest",
+        );
     let run = Command::new("run")
         .about("Make the devices you name, or the ones in a layout, follow the load until you press Ctrl+C")
-        .args([device, layout, port.clone(), dry_run]);
+        .args([device, layout, sweep, port.clone(), dry_run]);
     let one_device = Arg::new("device")
         .long("device")
         .value_name("NAME")
@@ -230,6 +257,8 @@ fn printed(result: io::Result<()>) -> Result<()> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use alien_light::Direction::{MinusX, MinusY, X, Y};
+
     use super::{MANUAL, cli};
 
     /// Clap adds `help` and `--help` itself, so they don't count here.
@@ -275,6 +304,19 @@ mod tests {
             let matches = cli().try_get_matches_from(arguments).unwrap();
             let (_, devices) = matches.subcommand().unwrap();
             assert_eq!(devices.get_one::<u16>("port"), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn each_sweep_is_its_own_direction_after_a_space_or_an_equals_sign() {
+        let directions = [("x", X), ("-x", MinusX), ("y", Y), ("-y", MinusY)];
+        for (given, expected) in directions {
+            for sweep in [format!("--sweep {given}"), format!("--sweep={given}")] {
+                let line = format!("alien-light run --layout pc.toml {sweep}");
+                let matches = cli().try_get_matches_from(line.split(' ')).unwrap();
+                let (_, run) = matches.subcommand().unwrap();
+                assert_eq!(run.get_one("sweep"), Some(&expected), "{sweep}");
+            }
         }
     }
 }
