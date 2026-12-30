@@ -88,6 +88,18 @@
   when: later
   done-when: You can open the positions file, move and turn each part, see the colours live, and save
 
+- id: stacked-layouts
+  title: Put one layout inside another, such as a PC inside a room
+  why: The same lighting suits a room, a car, or a caravan, and nobody should have to measure their PC again to move it
+  when: later
+  done-when: A room layout places a PC layout by position and turn, and moving the PC changes only those numbers
+
+- id: profiles
+  title: Profiles, which say what a layout's lights do
+  why: Where the lights are and what they do are separate, so one layout can have a profile for work and another for games
+  when: later
+  done-when: Two profiles light the same layout in different ways, and switching between them doesn't change the layout file
+
 - id: agent-manual
   title: A manual for agents, from `alien-light --skill`
   why: An agent can set up and check Alien Light without a person explaining it
