@@ -1,6 +1,6 @@
 //! The `alien-light` program, which shows what Alien Light can see from a terminal, makes the
-//! devices you name or lay out follow the load, lights chosen LEDs so you can see where they are, and checks a
-//! layout, which is a file that says where they are.
+//! devices you name or lay out follow the load, lights chosen LEDs so you can see where they are,
+//! and checks a layout, which is a file that says where they are.
 //!
 //! The names it prints come from outside, so it treats them as untrusted.
 #![warn(
