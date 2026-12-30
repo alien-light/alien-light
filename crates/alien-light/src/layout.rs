@@ -22,6 +22,9 @@ const MAX_BYTES: u64 = 256 * 1024;
 const MAX_PARTS: usize = 500;
 /// The most LEDs that all the parts can have together.
 const MAX_LEDS: u16 = 10_000;
+/// The most characters that a name or a location can have, and that a message quotes from the TOML
+/// reader. A location on Windows can be long.
+const MAX_TEXT: usize = 500;
 
 /// How far outside the layout a position can be, in millimetres, to leave room for rounding.
 const ROUNDING: f64 = 0.001;
@@ -142,12 +145,27 @@ pub(crate) fn read(path: &Path) -> Result<Layout> {
     }
     let mut left = MAX_LEDS;
     for (number, table) in (1..).zip(tables) {
-        let name = table.get("name").and_then(toml::Value::as_str);
-        let label = format!("Part {number}, {}", clean(name.unwrap_or_default()));
+        // Every message about a part copies its label, so check how long the text is first.
+        let long = too_long(&table);
+        let label = if long.iter().any(|(field, _)| *field == "name") {
+            format!("Part {number}")
+        } else {
+            let name = table.get("name").and_then(toml::Value::as_str);
+            format!("Part {number}, {}", clean(name.unwrap_or_default()))
+        };
         let mut mistake = |text| {
             let text = format!("{label}: {text}");
             layout.mistakes.push(Mistake { number, text });
         };
+        if !long.is_empty() {
+            for (field, count) in long {
+                mistake(format!(
+                    "its `{field}` has {count} characters, and the most it can have is {MAX_TEXT}. \
+                     Shorten it."
+                ));
+            }
+            continue;
+        }
         let raw: RawPart = match table.try_into() {
             Ok(raw) => raw,
             Err(error) => {
@@ -186,6 +204,14 @@ pub(crate) fn read(path: &Path) -> Result<Layout> {
         });
     }
     Ok(layout)
+}
+
+/// Finds each field of a part whose text is over the limit, and how many characters it has.
+fn too_long(table: &toml::Table) -> Vec<(&'static str, usize)> {
+    let fields = ["name", "device", "zone", "location"].into_iter();
+    let counts = fields.filter_map(|field| Some((field, table.get(field)?.as_str()?)));
+    let counts = counts.map(|(field, text)| (field, text.chars().count()));
+    counts.filter(|(_, count)| *count > MAX_TEXT).collect()
 }
 
 /// Reads the file's text, and stops at the limit.
@@ -232,10 +258,18 @@ fn parse(text: &str) -> Result<RawLayout> {
     })
 }
 
-/// Puts what the TOML reader said on one line, and makes it safe to print, because it can hold
-/// text from the file.
+/// Puts what the TOML reader said on one line, cuts it short, and makes it safe to print, because
+/// it can hold text of any length from the file.
 fn one_line(message: &str) -> String {
-    clean(&message.trim().replace('\n', " "))
+    let message = message.trim();
+    let end = message.char_indices().nth(MAX_TEXT).map(|(end, _)| end);
+    let cut = end.and_then(|end| message.get(..end));
+    let text = clean(&cut.unwrap_or(message).replace('\n', " "));
+    if cut.is_some() {
+        format!("{text}…")
+    } else {
+        text
+    }
 }
 
 /// Checks that there's one shape, and that its numbers make sense.

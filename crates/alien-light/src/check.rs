@@ -38,15 +38,18 @@ pub(crate) fn run(path: &Path, port: u16) -> Result<Report> {
         let problem = match &device {
             // Without a list, every device would look wrong.
             _ if unchecked.is_some() => None,
-            Ok(device) => part.target.first_led(device).err(),
-            Err(error) => Some(anyhow::anyhow!("{error}")),
+            Ok(device) => part
+                .target
+                .first_led(device)
+                .err()
+                .map(|error| error.to_string()),
+            Err(error) => Some(error.to_string()),
         };
         let device = device.ok();
         let clash = checked
             .iter()
             .find_map(|&(other, theirs)| clash(part, device, other, theirs));
-        let problems = problem.map(|error| error.to_string()).into_iter();
-        mistakes.extend(problems.chain(clash).map(|text| Mistake {
+        mistakes.extend(problem.into_iter().chain(clash).map(|text| Mistake {
             number: part.number,
             text: format!("{}: {text}", part.label),
         }));

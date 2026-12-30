@@ -46,7 +46,7 @@ A layout is for any space, such as a PC or a room. A PC is what Alien Light work
 
 Choose where to stand, and keep to it for every position. x runs from left to right, y away from you, and z up, in millimetres from the corner that's lowest, furthest left, and nearest you. For a PC, look through the glass. For a room, stand in the doorway.
 
-It's a TOML file. It can be up to 256 KiB, with up to 500 parts and 10,000 LEDs.
+It's a TOML file. It can be up to 256 KiB, with up to 500 parts and 10,000 LEDs. A part's `name`, `device`, `zone`, and `location` can each have up to 500 characters.
 
 ```toml
 size = [420, 270, 380]

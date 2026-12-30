@@ -442,3 +442,68 @@ fn a_list_with_too_many_or_too_few_numbers_is_a_mistake() {
         }
     });
 }
+
+#[test]
+fn text_that_is_too_long_is_a_mistake_that_does_not_print_it() {
+    let fields = |long: &str, text: &str| {
+        let fields = ["name", "device", "zone", "location"].map(|field| {
+            let text = if field == long { text } else { "Short" };
+            format!("{field} = '{text}'\n")
+        });
+        let rest = "leds = [0, 0]\npoint = [1, 1, 1]\n";
+        layout(&[format!("[[part]]\n{}{rest}", fields.concat())])
+    };
+    with_openrgb_closed(|port| {
+        for field in ["name", "device", "zone", "location"] {
+            // Two bytes each, because the limit counts characters.
+            let output = check(port, "text", fields(field, &"é".repeat(500)));
+            assert_eq!(output.status.code(), Some(3), "{field}");
+
+            let text = error(check(port, "text", fields(field, &"é".repeat(501))));
+            let part = if field == "name" {
+                "Part 1"
+            } else {
+                "Part 1, Short"
+            };
+            let start = format!(
+                "The file has a mistake:\n\n{part}: its `{field}` has 501 characters, and the most \
+                 it can have is 500. Shorten it.\n\nThe devices weren't checked."
+            );
+            assert!(text.starts_with(&start), "{text}");
+            assert!(!text.contains('é'), "{text}");
+        }
+    });
+}
+
+#[test]
+fn a_long_name_is_not_copied_for_each_part_that_shares_its_leds() {
+    let mut parts = vec![point("a", "H", "R", "[0, 0]"); 500];
+    parts[0] = point(&"n".repeat(200_000), "H", "R", "[0, 0]");
+    let text = with_openrgb_closed(|port| error(check(port, "copies", layout(&parts))));
+    let start = "The file has 499 mistakes:\n\nPart 1: its `name` has 200000 characters,";
+    assert!(text.starts_with(start), "{}", text.len());
+    assert!(text.contains("Part 3, a: LED 0 of R is also in Part 2, a."));
+    assert!(text.len() < 5_000, "{}", text.len());
+}
+
+#[test]
+fn what_the_toml_reader_quotes_is_cut_short() {
+    let long = "n".repeat(100_000);
+    let in_part = |rest: &str| layout(&[part("a", "Hub", "Ring", rest)]);
+    with_openrgb_closed(|port| {
+        for (contents, start) in [
+            (format!("{long} = 1"), "Line 1 has a mistake: unknown"),
+            (format!("size = '{long}'"), "Line 1 has a mistake: invalid"),
+            (in_part(&format!("{long} = 1")), "The file has a mistake:"),
+            (
+                in_part(&format!("leds = '{long}'")),
+                "The file has a mistake:",
+            ),
+        ] {
+            let text = error(check(port, "quotes", contents));
+            assert!(text.starts_with(start), "{}", text.len());
+            assert!(text.contains("nnn…. Correct"), "{}", text.len());
+            assert!(text.len() < 1_000, "{}", text.len());
+        }
+    });
+}
