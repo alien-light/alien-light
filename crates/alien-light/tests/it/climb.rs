@@ -129,12 +129,8 @@ fn a_wrong_sweep_sends_nothing_and_says_why() {
         (&[], &["--sweep", "-x", "--dry-run"], "--layout <FILE>"),
         (&hub, &["--sweep", "x"], "cannot be used with"),
     ] {
-        let mut command = alien_light();
-        command
-            .args(["run", "--port", &port])
-            .args(with)
-            .args(sweep);
-        let output = command.output().unwrap();
+        let arguments = [&["run", "--port", &port], with, sweep].concat();
+        let output = alien_light().args(arguments).output().unwrap();
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(2), "{sweep:?}: {errors}");
         assert!(errors.contains(reason), "{sweep:?}: {errors}");
