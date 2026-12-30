@@ -284,7 +284,8 @@ mod tests {
         for pair in colours.windows(2) {
             let [from, to] = pair else { unreachable!() };
             assert_ne!(from, to);
-            assert!(from.red <= to.red && from.green >= to.green && from.blue >= to.blue);
+            let rises = from.red <= to.red && from.green >= to.green && from.blue >= to.blue;
+            assert!(rises, "{from} goes back to {to}");
             // Blue changes the fastest: by 0xff - 0x3a over half of the way.
             assert!(from.blue - to.blue <= 40, "{from} jumps to {to}");
         }
@@ -567,7 +568,10 @@ mod tests {
             assert_eq!(updates, [(0, blue.clone())], "{sweep:?}, {count}");
         }
         let updates = replay_climb(Some(Direction::X), 200, &spike(2));
-        assert!(updates.iter().any(|(_, colours)| *colours != blue));
+        assert!(
+            updates.iter().any(|(_, colours)| *colours != blue),
+            "{updates:?}"
+        );
         assert_eq!(updates.last().unwrap().1, blue, "{updates:?}");
     }
 

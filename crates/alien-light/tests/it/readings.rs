@@ -117,5 +117,5 @@ fn a_wrong_command_with_a_simulated_load_says_only_what_is_wrong() {
     }
     // Only the first one gets as far as looking for devices.
     assert_eq!(server.connections(), 1);
-    assert!(server.changes().is_empty());
+    assert!(server.changes().is_empty(), "{:?}", server.changes());
 }

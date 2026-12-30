@@ -11,7 +11,11 @@ mod manual;
 mod readings;
 mod run;
 
-use std::process::{Command, Output};
+use std::{
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 use alien_light_openrgb_fake::{Device, FakeServer, Fault};
 
@@ -32,6 +36,41 @@ fn devices(port: impl ToString, extra: &[&str]) -> Command {
 fn run(known: Vec<Device>, fault: Fault, extra: &[&str]) -> Output {
     let server = FakeServer::start(known, fault);
     devices(server.port(), extra).output().unwrap()
+}
+
+/// Longer than any test waits for the program. It's shorter than nextest's own limit, so a program
+/// that never does what's expected fails with a reason.
+const PATIENT: Duration = Duration::from_secs(15);
+
+/// Waits for something that the program does, and fails if it ends or takes too long first.
+#[track_caller]
+fn wait_until(child: &mut Child, is_done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !is_done() {
+        assert_eq!(child.try_wait().unwrap(), None, "it should still run");
+        assert!(started.elapsed() < PATIENT, "it should have acted by now");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Runs a command that should end by itself, and fails if it's still going much later.
+#[track_caller]
+fn ended(command: &mut Command) -> Output {
+    let started = Instant::now();
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > PATIENT {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!("it should have ended by itself: {output:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
 }
 
 /// Checks that the command worked and gave no error, and returns what it printed.

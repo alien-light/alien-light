@@ -1259,7 +1259,8 @@ mod tests {
         );
         // This closes the connection, which the server waits for.
         let error = ready.map(drop).err().map(|error| error.to_string());
-        assert!(stage.server.changes().is_empty());
+        let changes = stage.server.changes();
+        assert!(changes.is_empty(), "{changes:?}");
         (error, stage)
     }
 
@@ -1271,7 +1272,8 @@ mod tests {
         });
         let (error, stage) = wait_for(Vec::new(), &[one, both]);
         assert_eq!(error, None);
-        assert!((9_000..=10_000).contains(&stage.milliseconds()));
+        let ended = stage.milliseconds();
+        assert!((9_000..=10_000).contains(&ended), "{ended}");
         let says = |seconds, names| {
             format!(
                 "Alien Light is waiting up to {seconds} seconds for OpenRGB to find:\n  {names}\n\
@@ -1303,10 +1305,15 @@ mod tests {
         });
         let (error, stage) = wait_for(list(&[(1, "One")]), &[away, back]);
         assert_eq!(error, None);
-        assert!((12_000..=13_000).contains(&stage.milliseconds()));
+        let ended = stage.milliseconds();
+        assert!((12_000..=13_000).contains(&ended), "{ended}");
         let connections = stage.server.connections();
         assert!((8..=12).contains(&connections), "{connections}");
-        assert!(stage.said[1].contains("Check that it's running"));
+        assert!(
+            stage.said[1].contains("Check that it's running"),
+            "{:?}",
+            stage.said
+        );
         assert_eq!(stage.said.len(), 2, "{:?}", stage.said);
     }
 
@@ -1315,7 +1322,8 @@ mod tests {
         let mut known = list(&[(2, "Two")]);
         known[0].leds = 0;
         let (error, stage) = wait_for(known, &[]);
-        assert!(error.unwrap().starts_with("Two has no LEDs"));
+        let error = error.unwrap();
+        assert!(error.starts_with("Two has no LEDs"), "{error}");
         assert_eq!((stage.milliseconds(), stage.said.len()), (0, 0));
     }
 
@@ -1379,10 +1387,10 @@ mod tests {
         // The fade starts before 5 seconds have passed since the repeat was refused.
         let loads = [[50.0].as_slice(), &[95.0; 14]].concat();
         let (_, stage, _) = play(&loads, Fault::None, &[refused]);
+        let two = colours_to(&stage, 2);
         assert!(
-            colours_to(&stage, 2)
-                .iter()
-                .any(|sent| (1_001..6_000).contains(&sent.0))
+            two.iter().any(|sent| (1_001..6_000).contains(&sent.0)),
+            "{two:?}"
         );
         assert_eq!(times(&stage), [0, 1_000, 6_000, 11_000, 15_000]);
     }
@@ -1567,7 +1575,10 @@ mod tests {
         let [changed, lost, back] = stage.said.as_slice() else {
             panic!("{:?}", stage.said);
         };
-        assert!(changed.starts_with("OpenRGB's list of devices changed"));
+        assert!(
+            changed.starts_with("OpenRGB's list of devices changed"),
+            "{changed}"
+        );
         assert!(lost.starts_with("Alien Light lost OpenRGB"), "{lost}");
         assert_eq!(back, "OpenRGB is back.");
     }
@@ -1697,7 +1708,11 @@ mod tests {
             stage.server.set_devices(devices);
         };
         let (_, stage, _) = play(&[50.0; 6], Fault::None, &[(0, change)]);
-        assert!(stage.said[0].starts_with("OpenRGB's list of devices changed"));
+        assert!(
+            stage.said[0].starts_with("OpenRGB's list of devices changed"),
+            "{:?}",
+            stage.said
+        );
         assert_eq!(stage.said.len(), 1, "{:?}", stage.said);
         // Nothing was sent before the news, so only the list's own second holds it back. That
         // starts at 200 ms, when the pause reports the news that the first change ran into.
@@ -1897,7 +1912,7 @@ mod tests {
         let (stage, counts) = play_to_ram(&PAIR, &loads, refuse(1050), &[]);
         assert!(sent_to(&normal, 2).len() > 3, "{:?}", normal.sent);
         assert_eq!(sent_to(&stage, 2), sent_to(&normal, 2));
-        assert!(counts.contains(" 0  RAM (1 of 2)\n"));
+        assert!(counts.contains(" 0  RAM (1 of 2)\n"), "{counts}");
         let left_out = "RAM (1 of 2) is left out, because OpenRGB refused to change it.";
         assert!(stage.said[0].starts_with(left_out), "{:?}", stage.said);
 
@@ -2063,7 +2078,7 @@ mod tests {
             let expected = [low[0], low[1], second].map(Some).to_vec();
             assert_eq!(leds_to(&stage, 1)[0], (0, expected));
             assert_eq!(leds_to(&stage, 2)[0], (0, vec![IDLE; 2]));
-            assert!(leds_to(&stage, 3).is_empty());
+            assert_eq!(leds_to(&stage, 3), []);
         }
     }
 
@@ -2076,12 +2091,18 @@ mod tests {
             let mut sent = leds_to(&stage, id);
             let blue = (24_000, vec![IDLE; 2]);
             assert_eq!(sent.split_off(sent.len() - 2), [blue.clone(), blue]);
-            assert!(sent.windows(2).all(|two| two[1].0 - two[0].0 >= 200));
+            assert!(
+                sent.windows(2).all(|two| two[1].0 - two[0].0 >= 200),
+                "{sent:?}"
+            );
             // Only a repeat is the same as the one before. It comes a second later, even while the
             // other device's colours still change.
             let repeats = sent.windows(2).filter(|two| two[0].1 == two[1].1);
             let repeats: Vec<_> = repeats.collect();
-            assert!(repeats.iter().all(|two| two[1].0 - two[0].0 == 1_000));
+            assert!(
+                repeats.iter().all(|two| two[1].0 - two[0].0 == 1_000),
+                "{repeats:?}"
+            );
             let colours = repeats.iter().map(|two| two[0].1.clone());
             let expected = [IDLE, FULL, IDLE].map(|colour| vec![colour; 2]);
             assert_eq!(colours.collect::<Vec<_>>(), expected);
@@ -2092,7 +2113,8 @@ mod tests {
             let mut changes = stage.server.changes();
             changes.retain(|change| change.device == id);
             let gaps = changes.windows(2).map(|two| two[1].at - two[0].at);
-            assert!(gaps.min().unwrap() >= Duration::from_millis(200));
+            let least = gaps.min().unwrap();
+            assert!(least >= Duration::from_millis(200), "{least:?}");
         }
         // The low device is red first, and the high one is blue first.
         assert!(settled[0][1] + 800 <= settled[1][1], "{settled:?}");

@@ -7,19 +7,19 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
-#[cfg(unix)]
-use std::{thread, time::Duration};
 
 #[cfg(unix)]
 use alien_light_openrgb_fake::Change;
 use alien_light_openrgb_fake::{FakeServer, Fault, sample_devices};
 
 #[cfg(unix)]
-use crate::run::stop;
+use crate::{run::stop, wait_until};
 
 use crate::{
     alien_light,
-    check::{check_file, error, in_file, layout, part, point, with_openrgb_closed},
+    check::{
+        check_file, error, in_file, layout, part, point, with_no_devices, with_openrgb_closed,
+    },
     identify::list,
 };
 
@@ -74,7 +74,7 @@ fn a_layout_cannot_go_with_a_device() {
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(2), "{errors}");
         assert!(errors.contains(reason), "{errors}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
     }
     assert_eq!(server.connections(), 0);
 }
@@ -121,7 +121,7 @@ fn a_wrong_sweep_sends_nothing_and_says_why() {
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(2), "{sweep:?}: {errors}");
         assert!(errors.contains(reason), "{sweep:?}: {errors}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
     }
     assert_eq!(server.connections(), 0);
 }
@@ -144,7 +144,7 @@ fn a_mistake_stops_a_dry_run_and_reads_as_it_does_in_a_check() {
     for contents in mistakes {
         in_file("climb-mistakes", contents, |file| {
             let found = error(run(&server, file, &["--dry-run"]).output().unwrap());
-            let checked = with_openrgb_closed(|port| error(check_file(port, file)));
+            let checked = with_no_devices(|port| error(check_file(port, file)));
             // Only `check` has devices to say something about.
             let (expected, _) = checked
                 .split_once("\n\nThe devices")
@@ -192,9 +192,12 @@ fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() 
     let nothing = "size = [1, 1, 1]\npart = []";
     in_file("climb-no-parts", nothing, |file| {
         let found = error(run(&server, file, &[]).output().unwrap());
-        assert!(found.starts_with("The layout has no parts, so nothing has changed."));
+        assert!(
+            found.starts_with("The layout has no parts, so nothing has changed."),
+            "{found}"
+        );
     });
-    assert!(server.changes().is_empty());
+    assert!(server.changes().is_empty(), "{:?}", server.changes());
 
     let empty = FakeServer::start(Vec::new(), Fault::None);
     in_file("climb-no-devices", layout(&[good]), |file| {
@@ -221,10 +224,8 @@ fn a_layout_changes_its_devices_until_ctrl_c_leaves_them_blue() {
     let output = in_file("climb-real", file, |file| {
         let mut command = run(&server, file, &[]);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = command.spawn().unwrap();
-        while server.changes().len() < 2 {
-            thread::sleep(Duration::from_millis(10));
-        }
+        let mut child = command.spawn().unwrap();
+        wait_until(&mut child, || server.changes().len() >= 2);
         stop(child, "INT")
     });
     let changes = server.changes();

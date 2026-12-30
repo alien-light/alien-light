@@ -23,7 +23,8 @@ fn load_reads_this_computer() {
     let start = Instant::now();
     let output = alien_light().args(["load", "--json"]).output().unwrap();
     // The CPU's first reading is false, and the next one has to be this much later.
-    assert!(start.elapsed() >= Duration::from_millis(200));
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(200), "{took:?}");
     let errors = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{errors}");
     let facts: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -50,5 +51,8 @@ fn a_dry_run_starts_with_the_colour_now() {
     read.unwrap();
     let (colour, loads) = line.split_once("  ").unwrap();
     check_colour(colour);
-    assert!(loads.starts_with("smoothed load ") && loads.contains("(latest: CPU "));
+    assert!(
+        loads.starts_with("smoothed load ") && loads.contains("(latest: CPU "),
+        "{line}"
+    );
 }

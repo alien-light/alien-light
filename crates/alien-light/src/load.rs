@@ -252,7 +252,8 @@ mod tests {
         // A drop that hasn't lasted changes the latest readings, and not the smoothed load.
         let full = Load { cpu: 95.0, ..idle };
         let line = "smoothed load 100% of the way to full (latest: CPU 1%,";
-        assert!(followed(&[idle, full, full, full, idle, idle]).contains(line));
+        let text = followed(&[idle, full, full, full, idle, idle]);
+        assert!(text.contains(line), "{text}");
     }
 
     #[test]

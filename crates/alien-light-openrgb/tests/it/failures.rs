@@ -119,7 +119,11 @@ fn silence_after_any_request_is_a_timeout() {
         let started = Instant::now();
         let error = devices(server.port(), Duration::from_millis(200)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Timeout, "message {kind}: {error}");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
     }
 }
 
@@ -140,7 +144,11 @@ fn a_reply_that_trickles_in_is_a_timeout() {
     let started = Instant::now();
     let error = devices(port, Duration::from_millis(300)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Timeout, "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     server.join().unwrap();
 }
 

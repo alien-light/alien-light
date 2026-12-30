@@ -216,7 +216,7 @@ mod tests {
         // Rounding puts some of this level line's LEDs a hair above the others.
         let (from, to) = ([0.0, 0.0, 0.1], [9.0, 0.0, 0.1]);
         let line: Vec<_> = Shape::Line { from, to }.positions(50).collect();
-        assert!(line.iter().any(|place| place[2] != line[0][2]));
+        assert!(line.iter().any(|place| place[2] != line[0][2]), "{line:?}");
         for places in [line, at(&[3.0]), at(&[f64::NAN, f64::INFINITY])] {
             for position in [0.0, 0.3, 1.0] {
                 let expected = vec![colour_at(position); places.len()];

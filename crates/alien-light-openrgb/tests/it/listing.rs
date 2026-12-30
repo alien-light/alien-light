@@ -38,8 +38,8 @@ fn reads_each_device_with_its_modes_and_zones() {
     assert_eq!(lamp.id, 12);
     assert_eq!(lamp.name, "Desk Lamp");
     assert_eq!(lamp.location, "I2C: /dev/i2c-9");
-    assert!(lamp.modes.is_empty());
-    assert!(lamp.zones.is_empty());
+    assert_eq!(lamp.modes, [""; 0]);
+    assert_eq!(lamp.zones, []);
     assert_eq!(lamp.led_count, 0);
 }
 
@@ -74,7 +74,7 @@ fn a_map_too_big_for_its_size_field_is_read_past() {
 
 #[test]
 fn no_devices_is_an_empty_list() {
-    assert!(list(Vec::new(), Fault::None).is_empty());
+    assert_eq!(list(Vec::new(), Fault::None), []);
 }
 
 #[test]

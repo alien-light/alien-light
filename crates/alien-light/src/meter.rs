@@ -277,7 +277,10 @@ mod tests {
         });
         assert_eq!(loads, [40.0, 0.0, 0.0, 40.0, 0.0]);
         assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].starts_with("The CPU and memory couldn't be read"));
+        assert!(
+            told[0].starts_with("The CPU and memory couldn't be read"),
+            "{told:?}"
+        );
     }
 
     #[test]
@@ -289,7 +292,7 @@ mod tests {
         });
         let path = windows_library(Some(root.into())).unwrap();
         assert_eq!(path, root.join("System32").join("nvml.dll"));
-        assert!(path.is_absolute());
+        assert!(path.is_absolute(), "{path:?}");
         // Without the whole path, it's an error and never the bare name.
         for wrong in [None, Some(""), Some("Windows"), Some("C:Windows")] {
             let error = windows_library(wrong.map(Into::into)).unwrap_err();

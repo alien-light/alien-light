@@ -283,13 +283,17 @@ mod tests {
             let [mode, colours, blue, again] = changes.as_slice() else {
                 panic!("{changes:?}");
             };
-            assert!(changes.iter().all(|change| change.device == 7));
+            assert!(
+                changes.iter().all(|change| change.device == 7),
+                "{changes:?}"
+            );
             assert_eq!(mode.colours, None);
             assert_eq!(colours.colours, Some(expected), "{zone} {leds}");
             assert_eq!(blue.colours, Some(vec![IDLE; 20]));
             assert_eq!(again.colours, blue.colours);
             for (before, after) in [(mode, colours), (blue, again)] {
-                assert!(after.at - before.at >= Duration::from_millis(200));
+                let gap = after.at - before.at;
+                assert!(gap >= Duration::from_millis(200), "{gap:?}");
             }
         }
     }
@@ -308,7 +312,10 @@ mod tests {
             let target = target("RAM", Some(piece), "Inner ring", "0");
             let (changes, error) = play(known, Fault::None, &target, |_| {});
             assert_eq!((changes.len(), error.as_str()), (4, ""));
-            assert!(changes.iter().all(|change| change.device == expected));
+            assert!(
+                changes.iter().all(|change| change.device == expected),
+                "{changes:?}"
+            );
         }
     }
 
@@ -333,7 +340,10 @@ mod tests {
             let target = target("RAM", piece, "Inner ring", "0-7");
             let (changes, error) = play(list(known), Fault::None, &target, event);
             assert_eq!(error, "");
-            assert!(changes[..2].iter().all(|change| change.device == 1));
+            assert!(
+                changes[..2].iter().all(|change| change.device == 1),
+                "{changes:?}"
+            );
             let blue = (2, Some(IDLE));
             assert_eq!(sent(&changes[2..]), [(2, None), blue, blue]);
         }
@@ -400,14 +410,20 @@ mod tests {
         let hub = || list(&[(1, "Hub", FIRST)]);
         let target = target("Hub", None, "Inner ring", "0-7");
         let (changes, error) = play(hub(), refused(1100), &target, |_| {});
-        assert!(error.starts_with("Hub couldn't be changed, so nothing has changed"));
+        assert!(
+            error.starts_with("Hub couldn't be changed, so nothing has changed"),
+            "{error}"
+        );
         assert_eq!(sent(&changes), [(1, None)]);
 
         // The colours are refused, and then the server takes the blue.
         let (changes, error) = play(hub(), refused(1050), &target, |server| {
             server.set_fault(Fault::None);
         });
-        assert!(error.starts_with("The LEDs couldn't stay lit, so Hub is blue again"));
+        assert!(
+            error.starts_with("The LEDs couldn't stay lit, so Hub is blue again"),
+            "{error}"
+        );
         assert_eq!(sent(&changes[2..]), [(1, Some(IDLE)); 2]);
 
         // The colours are refused, and so is the blue.

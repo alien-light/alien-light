@@ -114,7 +114,7 @@ fn device_names_are_offered_and_nothing_is_changed() {
         offered("fish", &["run", &equals, "--device="]),
         ["--device=Fan Hub", "--device=Desk Lamp"]
     );
-    assert!(server.changes().is_empty());
+    assert!(server.changes().is_empty(), "{:?}", server.changes());
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn identify_offers_names_before_its_other_options_are_given() {
         let words = [&words[..1], more, &words[1..]].concat();
         assert_eq!(offered("fish", &words), ["Fan Hub", "Desk Lamp"]);
     }
-    assert!(server.changes().is_empty());
+    assert!(server.changes().is_empty(), "{:?}", server.changes());
 }
 
 #[test]
