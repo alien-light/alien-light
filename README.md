@@ -31,6 +31,7 @@ alien-light identify --device 'Example Fan Hub' --zone 'Channel 1' --leds 0-7
 alien-light check pc-layout.toml
 alien-light run --layout pc-layout.toml --dry-run
 alien-light run --layout pc-layout.toml
+alien-light run --layout pc-layout.toml --sweep x
 ```
 
 1. `alien-light devices` lists the devices OpenRGB has found.
@@ -41,6 +42,7 @@ alien-light run --layout pc-layout.toml
 6. `check` says what's wrong with a layout, or that it's fine. A layout is a file that says where your LEDs are. It can describe any space, though a PC is what Alien Light works with today. Copy [docs/example-layout.toml](docs/example-layout.toml) to start your own, because it explains each field.
 7. `alien-light run` with `--layout` and `--dry-run` prints the colours as the load climbs from the lowest LEDs to the highest. Below each update, it lists the parts that changed, with the colours of their lowest and highest LEDs.
 8. `alien-light run` with only `--layout` sends those colours to the devices in the layout, and changes no others. An LED on them that's in no part shows the whole load's colour. If the layout has a mistake, it says what `check` would, and changes nothing.
+9. `--sweep` makes the load run along the lowest LEDs, climb, then run back along the highest ones. Without it, LEDs at one height all change together. Choose which way it runs along the lowest ones: `x` is to the right, `-x` to the left, `y` away from you, and `-y` towards you. Add `--dry-run` to see the colours first.
 
 Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and lists any it couldn't. Then it lists how many colour updates each device got. A device doesn't go back to the effect it had before.
 

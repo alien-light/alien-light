@@ -1,5 +1,6 @@
 //! `alien-light run`, which makes devices follow the load through OpenRGB. With `--device`, each
-//! one shows one colour. With `--layout`, the load climbs from the lowest LEDs to the highest.
+//! one shows one colour. With `--layout`, the load climbs from the lowest LEDs to the highest,
+//! and `--sweep` makes it run along both of those levels too.
 //!
 //! It changes only the devices named, and leaves them in the idle colour when it stops. Once it
 //! has started, it carries on through a restart of OpenRGB, a changed list, and the PC sleeping.
@@ -17,7 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use alien_light::{Climb, Colour, Fade, IDLE, Load, Point, UPDATE_GAP, colour_at};
+use alien_light::{Climb, Colour, Direction, Fade, IDLE, Load, UPDATE_GAP, colour_at};
 use alien_light_openrgb::{Client, Device, Error, ErrorKind};
 use anyhow::{Context, Result, bail};
 
@@ -66,15 +67,20 @@ pub(crate) fn run(port: u16, names: &[&String], out: impl Write) -> Result<io::R
     follow(port, out, |found| Ok(Plan::named(&choose(found, names)?)))
 }
 
-/// Does what [`run`] does for the devices in a layout, where the load climbs their LEDs. A mistake
-/// in the layout is an error, and then nothing is sent.
-pub(crate) fn climb(port: u16, path: &Path, out: impl Write) -> Result<io::Result<()>> {
+/// Does what [`run`] does for the devices in a layout, where the load climbs their LEDs, or sweeps
+/// through them. A mistake in the layout is an error, and then nothing is sent.
+pub(crate) fn climb(
+    port: u16,
+    path: &Path,
+    sweep: Option<Direction>,
+    out: impl Write,
+) -> Result<io::Result<()>> {
     let layout = layout::read(path)?;
     follow(port, out, |found| {
         if found.is_empty() {
             bail!(NONE_FOUND);
         }
-        Plan::laid_out(against(layout, found)?, found)
+        Plan::laid_out(against(layout, found)?, sweep, found)
     })
 }
 
@@ -267,18 +273,21 @@ impl Plan {
         }
     }
 
-    /// Makes the load climb these parts, with one follower for each device they're on.
-    fn laid_out(parts: Vec<Part>, found: &[Device]) -> Result<Self> {
+    /// Makes the load climb these parts, or sweep through them, with one follower for each device
+    /// they're on.
+    fn laid_out(parts: Vec<Part>, sweep: Option<Direction>, found: &[Device]) -> Result<Self> {
         if parts.is_empty() {
             bail!(
                 "The layout has no parts, so nothing has changed. Add a `[[part]]` for some LEDs."
             );
         }
         let mut followers: Vec<Follower> = Vec::new();
-        let mut places: Vec<Point> = Vec::new();
+        let places: Vec<_> = parts.iter().map(|part| &*part.places).collect();
+        let climb = Climb::of_parts(&places, sweep);
+        let mut leds = 0_usize;
         for part in parts {
             let device = part.target.find(found)?;
-            let first = (part.target, places.len());
+            let first = (part.target, leds);
             let mut known = followers.iter_mut();
             let known =
                 known.find(|each| each.name == device.name && each.location == device.location);
@@ -291,12 +300,9 @@ impl Plan {
                     ..Follower::new(&device.name)
                 });
             }
-            places.extend(part.places);
+            leds = leds.saturating_add(part.places.len());
         }
-        Ok(Self {
-            followers,
-            climb: Climb::new(&places),
-        })
+        Ok(Self { followers, climb })
     }
 }
 
@@ -921,7 +927,7 @@ mod tests {
         time::{Duration, Instant, SystemTime},
     };
 
-    use alien_light::{Load, UPDATE_GAP};
+    use alien_light::{Direction, Load, UPDATE_GAP};
     use alien_light_openrgb::{Client, Error, ErrorKind};
     use alien_light_openrgb_fake::{
         Change, Device, FakeServer, Fault, Zone, message, sample_devices,
@@ -1769,7 +1775,7 @@ mod tests {
             part("bus 1", 1, 100.0),
             part(HIGH, 1, 400.0),
         ];
-        let plan = |found: &[_]| Plan::laid_out(parts, found).unwrap();
+        let plan = |found: &[_]| Plan::laid_out(parts, None, found).unwrap();
         let (ended, stage, counts) = play_plan(known.to_vec(), plan, loads, fault, events, true);
         assert_eq!(ended, Ok(()));
         // Nothing goes to a device that the layout doesn't name.
@@ -1814,6 +1820,34 @@ mod tests {
         let expected = "Colour updates sent:\n  4  RAM (0x19)\n  4  RAM (bus 2, 0x1a)\n";
         assert_eq!(counts, expected);
         assert!(stage.said.is_empty(), "{:?}", stage.said);
+    }
+
+    #[test]
+    fn a_sweep_sends_each_leds_colour_along_the_path() {
+        // The low device's LEDs are 100 mm apart, and so are the high one's, 200 mm further up.
+        let ends = [("0x19", 0.0), (HIGH, 200.0)];
+        let place = |led, piece, z| Part {
+            places: vec![[f64::from(led) * 100.0, 0.0, z]],
+            ..part(piece, led, z)
+        };
+        let parts = || ends.map(|(piece, z)| [place(0, piece, z), place(1, piece, z)]);
+        let known = [ram(1, LOW, 3), ram(2, HIGH, 2), ram(3, OTHER, 2)];
+        // They're at 0, 0.25, 0.75, and 1 along the path. At a quarter of the load, that puts the
+        // low two at 0.75 and 0.25 along the line of colours.
+        let (first, second) = ([0xd0, 0x20, 0x9d], [0x65, 0x3e, 0xff]);
+        for (direction, low) in [
+            (Direction::X, [first, second]),
+            (Direction::MinusX, [second, first]),
+        ] {
+            let parts = parts().into_iter().flatten().collect();
+            let plan = |found: &[_]| Plan::laid_out(parts, Some(direction), found).unwrap();
+            let (_, stage, _) = play_plan(known.to_vec(), plan, &[27.5], Fault::None, &[], true);
+            // An LED in no part shows the whole load's colour, which is also at 0.25.
+            let expected = [low[0], low[1], second].map(Some).to_vec();
+            assert_eq!(leds_to(&stage, 1)[0], (0, expected));
+            assert_eq!(leds_to(&stage, 2)[0], (0, vec![IDLE; 2]));
+            assert!(leds_to(&stage, 3).is_empty());
+        }
     }
 
     #[test]
@@ -2007,7 +2041,7 @@ mod tests {
     #[test]
     fn a_label_uses_the_layouts_piece_of_a_location_unless_it_is_not_enough() {
         let labels = |parts: Vec<Part>, known: Vec<Device>, events: &[Event]| {
-            let plan = |found: &[_]| Plan::laid_out(parts, found).unwrap();
+            let plan = |found: &[_]| Plan::laid_out(parts, None, found).unwrap();
             let (_, stage, counts) = play_plan(known, plan, &[50.0; 3], Fault::None, events, true);
             let labels = counts.lines().skip(1).map(|line| line[5..].to_owned());
             (stage, labels.collect::<Vec<_>>())

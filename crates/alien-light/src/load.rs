@@ -145,7 +145,7 @@ fn whole(load: f32) -> u8 {
 mod tests {
     use std::{io, iter, time::Duration};
 
-    use alien_light::{Load, Point};
+    use alien_light::{Direction, Load, Point};
     use serde_json::{Value, json};
 
     use super::{climb, to_json, to_text};
@@ -180,11 +180,21 @@ mod tests {
 
     /// What it prints with these parts in a layout, when each wait takes `gap` milliseconds.
     fn climbed(parts: &[(&str, &[Point])], gap: u64, loads: &[Load]) -> String {
+        moved(parts, None, gap, loads)
+    }
+
+    /// Does what [`climbed`] does, with a sweep if there's a direction.
+    fn moved(
+        parts: &[(&str, &[Point])],
+        sweep: Option<Direction>,
+        gap: u64,
+        loads: &[Load],
+    ) -> String {
         let mut out = Vec::new();
         let gap = Duration::from_millis(gap);
         let mut times = (1..).map(|call| gap.saturating_mul(call));
         let wait = || times.next().unwrap();
-        climb(parts.to_vec(), None, loads.iter().copied(), &mut out, wait).unwrap();
+        climb(parts.to_vec(), sweep, loads.iter().copied(), &mut out, wait).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -304,5 +314,23 @@ mod tests {
         // Without a layout, the program prints what it did before there were any.
         let without = climbed(&[], 222, &loads);
         assert_eq!(without.lines().collect::<Vec<_>>(), whole[..10]);
+    }
+
+    #[test]
+    fn a_sweep_shows_each_part_from_its_first_led_on_the_path_to_its_last() {
+        let parts: [(&str, &[Point]); 3] = [
+            ("low", &[[0.0; 3], [100.0, 0.0, 0.0]]),
+            ("pole", &[[0.0, 0.0, 200.0], [0.0, 0.0, 100.0]]),
+            ("high", &[[0.0, 0.0, 300.0], [100.0, 0.0, 300.0]]),
+        ];
+        let text = moved(&parts, Some(Direction::MinusX), 200, &rise(50.0));
+        // The path is 500 mm, so the parts are at 0 to 0.2, 0.4 to 0.6, and 0.8 to 1. At half
+        // load, an LED at h is at 1.5 less 2h along the line of colours, so the pole is at 0.7
+        // and 0.3. At 0.4, the low part is at 1.2 and 0.8, and 0.8 is `#d91f89`.
+        let last = |label| text.lines().rfind(|line| line.ends_with(label)).unwrap();
+        assert_eq!(last("  low"), "  #ff1f3a to #ff1f3a  low");
+        assert_eq!(last("  pole"), "  #c620b0 to #7138ff  pole");
+        assert_eq!(last("  high"), "  #2a5cff to #2a5cff  high");
+        assert!(text.contains("  #ff1f3a to #d91f89  low\n"), "{text}");
     }
 }

@@ -79,6 +79,9 @@ fn commands_and_options_are_offered_in_each_shell() {
     for shell in ["fish", "bash", "zsh", "powershell"] {
         assert_eq!(offered(shell, &["dev"]), ["devices"], "{shell}");
         assert_eq!(offered(shell, &["run", "--dr"]), ["--dry-run"], "{shell}");
+        assert_eq!(offered(shell, &["run", "--sw"]), ["--sweep"], "{shell}");
+        let directions = offered(shell, &["run", "--sweep", ""]);
+        assert_eq!(directions, ["x", "-x", "y", "-y"], "{shell}");
     }
 }
 
