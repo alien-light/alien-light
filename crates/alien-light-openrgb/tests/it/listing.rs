@@ -93,6 +93,13 @@ fn an_answer_about_another_device_is_passed_over() {
 }
 
 #[test]
+fn a_name_ends_at_its_first_zero_byte() {
+    let mut known = sample_devices();
+    known[0].name = "Fan\0Hub".to_owned();
+    assert_eq!(list(known, Fault::None)[0].name, "Fan");
+}
+
+#[test]
 fn a_device_that_vanishes_after_the_list_is_left_out() {
     let found = list(sample_devices(), Fault::Vanished(7));
     assert_eq!(

@@ -1825,6 +1825,23 @@ mod tests {
         assert_eq!(stage.sent[18..], [1, 2, 1, 2].map(|id| (30_000, id, IDLE)));
     }
 
+    #[test]
+    fn only_the_last_blue_gets_the_short_time_limit() {
+        let stop_slowly = |stage: &mut Stage| {
+            stage.quick = Duration::from_millis(100);
+            let slow = Fault::Slow(Duration::from_millis(500));
+            stage.server.set_fault(slow);
+            stage.stop.store(true, Ordering::SeqCst);
+        };
+        let (ended, stage, _) = play(&[50.0; 20], Fault::None, &[(2_000, stop_slowly)]);
+        assert_eq!(ended, Ok(()));
+        // Each gets its first blue. The second to One takes too long, so Two's is never sent.
+        let blues = stage.sent[stage.sent.len() - 3..].iter();
+        let blues: Vec<_> = blues.map(|&(_, id, colour)| (id, colour)).collect();
+        assert_eq!(blues, [1, 2, 1].map(|id| (id, IDLE)));
+        assert_eq!(stage.said, [""; 0]);
+    }
+
     /// A run that follows One, before its first turn.
     fn start() -> Run<Stage> {
         let server = FakeServer::start(list(&[(1, "One")]), Fault::None);

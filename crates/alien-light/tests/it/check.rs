@@ -139,7 +139,7 @@ fn an_openrgb_that_cannot_list_devices_leaves_them_unchecked() {
 }
 
 /// The fields after the zone, then the start and the end of the error.
-const SHAPES: [(&str, &str, &str); 18] = [
+const SHAPES: [(&str, &str, &str); 21] = [
     ("", "missing field `leds`", ". Correct that field."),
     (
         "leds = [0, 1]\npiont = [1, 1, 1]",
@@ -195,6 +195,21 @@ const SHAPES: [(&str, &str, &str); 18] = [
         "leds = [0, 1]\nring = { centre = [9, 9, 9], radius = -5, facing = 'x', start = 0, clockwise = true }",
         "its `radius` is -5.",
         "Use a number above 0.",
+    ),
+    (
+        "leds = [0, 1]\nline = { from = [inf, 1, 1], to = [1, 1, 1] }",
+        "a number in its shape isn't finite.",
+        "Replace each `inf` and `nan`.",
+    ),
+    (
+        "leds = [0, 1]\nring = { centre = [9, inf, 9], radius = 1, facing = 'x', start = 0, clockwise = true }",
+        "a number in its shape isn't finite.",
+        "Replace each `inf` and `nan`.",
+    ),
+    (
+        "leds = [0, 1]\nring = { centre = [9, 9, 9], radius = inf, facing = 'x', start = 0, clockwise = true }",
+        "a number in its shape isn't finite.",
+        "Replace each `inf` and `nan`.",
     ),
     (
         "leds = [7, 0]\npoint = [1, 1, 1]",

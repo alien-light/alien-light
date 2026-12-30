@@ -353,6 +353,20 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_keeps_changing_is_read_three_times_to_leave_the_device_blue() {
+        // The list changes again each time the mode is chosen, so the blue is never sent.
+        let keeps_changing: fn(&FakeServer) = |server| {
+            server.set_fault(Fault::Unasked(1100, message(0, 100, &[])));
+            server.set_devices(list(&[(2, "RAM", FIRST)]));
+        };
+        let target = target("RAM", None, "Inner ring", "0-7");
+        let known = list(&[(1, "RAM", FIRST)]);
+        let (changes, error) = play(known, Fault::None, &target, keeps_changing);
+        assert_eq!(sent(&changes[2..]), [(2, None); 3]);
+        assert!(error.starts_with("RAM couldn't be left blue"), "{error}");
+    }
+
+    #[test]
     fn a_device_that_cannot_be_left_blue_is_reported() {
         let left = "RAM couldn't be left blue. Check that OpenRGB is running and lists it, then \
                     set its colour there.: ";
