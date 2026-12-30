@@ -42,7 +42,7 @@ It says on stderr when it loses OpenRGB, leaves a device out, or can't read a GP
 
 ## The layout that `check` reads
 
-A layout is for any space, such as a PC or a room. A PC is what Alien Light lights today.
+A layout is for any space, such as a PC or a room. A PC is what Alien Light works with today.
 
 Choose where to stand, and keep to it for every position. x runs from left to right, y away from you, and z up, in millimetres from the corner that's lowest, furthest left, and nearest you. For a PC, look through the glass. For a room, stand in the doorway.
 

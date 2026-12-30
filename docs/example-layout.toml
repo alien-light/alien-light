@@ -1,5 +1,5 @@
 # A layout says where the LEDs in a space are. It can be any space, and this one is a PC, which is
-# what Alien Light lights today. The names are made up, so copy this file and change them. Check your
+# what Alien Light works with today. The names are made up, so copy this file and change them. Check your
 # copy with `alien-light check pc-layout.toml`, which changes no lights.
 
 # Choose where to stand, and keep to it for every position. For a PC, look through the glass. For a

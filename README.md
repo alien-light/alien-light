@@ -36,7 +36,7 @@ alien-light check pc-layout.toml
 3. `alien-light run --dry-run` prints each colour it would send, until you press Ctrl+C.
 4. `alien-light run` with `--device` makes a device follow the load. Write its name exactly as it's listed, and repeat `--device` for more.
 5. `identify` lights only the LEDs you choose, so you can see where they are. They run from blue at the first to red at the last, and the rest of that device goes dark. Count the LEDs from 0 in the zone. If two devices share a name, add `--location` with a piece of the location that only one of them has.
-6. `check` says what's wrong with a layout, or that it's fine. A layout is a file that says where your LEDs are. It can describe any space, though a PC is what Alien Light lights today. Copy [docs/example-layout.toml](docs/example-layout.toml) to start your own, because it explains each field. Nothing uses a layout yet: it's for making load climb from the lowest LEDs to the highest.
+6. `check` says what's wrong with a layout, or that it's fine. A layout is a file that says where your LEDs are. It can describe any space, though a PC is what Alien Light works with today. Copy [docs/example-layout.toml](docs/example-layout.toml) to start your own, because it explains each field. Nothing uses a layout yet: it's for making load climb from the lowest LEDs to the highest.
 
 Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and prints a message naming any it couldn't. A device doesn't go back to the effect it had before.
 
