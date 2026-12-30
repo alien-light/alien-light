@@ -227,8 +227,9 @@ struct Follower {
     problem: Option<Problem>,
     /// When to send the latest colour once more, or `None` if that's been tried or isn't due.
     repeat_at: Option<Duration>,
-    /// Whether a repeat was sent and then failed in a way that sets the device up again. The colour
-    /// sent then gets no repeat, or a fault that comes back each time would repeat it for ever.
+    /// Whether a repeat of the latest colour was sent and failed. That colour then gets no more
+    /// repeats, however often the device is set up again. Only a new colour clears this, because a
+    /// failure for one device sets them all up again, so two could take turns to fail for ever.
     repeat_failed: bool,
     /// When it can be changed again, after OpenRGB refused a change.
     retry_at: Duration,
@@ -614,11 +615,13 @@ impl Follower {
         }
         let sent =
             sent.and_then(|()| client.set_colour(device, [colour.red, colour.green, colour.blue]));
+        // A repeat that was never sent, such as when the list had changed, is still owed.
+        self.repeat_failed |= repeating && sent.is_err() && client.last_change() != before;
         match sent {
             Ok(()) => {
                 self.current = true;
                 self.updates = self.updates.saturating_add(1);
-                if !repeating && !mem::take(&mut self.repeat_failed) {
+                if !repeating && !self.repeat_failed {
                     self.repeat_at = Some(outside.now().saturating_add(REPEAT_AFTER));
                 }
                 if self.problem.take().is_some() {
@@ -633,11 +636,7 @@ impl Follower {
                     self.leave_out(Problem::Refused, outside);
                 }
             }
-            Err(error) => {
-                // A repeat that was never sent, such as when the list had changed, is still owed.
-                self.repeat_failed |= repeating && client.last_change() != before;
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         }
         Ok(())
     }
@@ -890,7 +889,8 @@ mod tests {
                 sent.collect::<Vec<_>>()
             };
             // One's repeat fails at 1 second, before Two's is sent. So only Two is still owed one.
-            assert_eq!(times(1), [0, 1_000, 5_000, 21_000, 22_000, 30_000, 30_000]);
+            // One gets none after the rescan either, because the colour is still the same.
+            assert_eq!(times(1), [0, 1_000, 5_000, 21_000, 30_000, 30_000]);
             assert_eq!(times(2), [0, 5_000, 6_000, 21_000, 22_000, 30_000, 30_000]);
         }
 
@@ -922,6 +922,38 @@ mod tests {
         let set_ups = set_ups(&stage.sent[5..9]);
         assert_eq!(set_ups, [(5_000, 2, BUSY), (5_000, 1, BUSY)]);
         assert_eq!(stage.sent[9].0, 10_000, "{:?}", stage.sent);
+    }
+
+    #[test]
+    fn repeats_that_fail_for_each_device_in_turn_come_to_an_end() {
+        // Each set-up works, and the next repeat closes the connection, whichever device it's for.
+        let closes: fn(&mut Stage) = |stage| {
+            stage.server.set_fault(Fault::Raw(1050, Vec::new()));
+        };
+        let mend: fn(&mut Stage) = |stage| stage.server.set_fault(Fault::None);
+        let turns = (0..5).map(|turn| turn * 5_000);
+        let events: Vec<Event> = turns
+            .flat_map(|at| [(at + 500, closes), (at + 1_200, mend)])
+            .collect();
+        let (_, stage, _) = play(&[50.0; 30], Fault::None, &events);
+        let times = |id| {
+            let sent = colours_to(&stage, id).into_iter().map(|sent| sent.0);
+            sent.collect::<Vec<_>>()
+        };
+        assert_eq!(times(1), [0, 1_000, 5_000, 10_000, 30_000, 30_000]);
+        assert_eq!(times(2), [0, 5_000, 6_000, 10_000, 30_000, 30_000]);
+    }
+
+    #[test]
+    fn a_refused_repeat_is_not_sent_again_after_a_rescan() {
+        let refused: Event = (500, |stage| stage.server.set_fault(refuse(1050)));
+        let mend: Event = (1_200, |stage| stage.server.set_fault(Fault::None));
+        let rescan: Event = (9_000, |stage| {
+            stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
+        });
+        let (_, stage, _) = play(&[50.0; 20], Fault::None, &[refused, mend, rescan]);
+        let one: Vec<_> = colours_to(&stage, 1).iter().map(|sent| sent.0).collect();
+        assert_eq!(one, [0, 1_000, 10_000, 20_000, 20_000]);
     }
 
     #[test]
