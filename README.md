@@ -32,6 +32,7 @@ alien-light check pc-layout.toml
 alien-light run --layout pc-layout.toml --dry-run
 alien-light run --layout pc-layout.toml
 alien-light run --layout pc-layout.toml --sweep x
+alien-light run --layout pc-layout.toml --simulate-load rise
 ```
 
 1. `alien-light devices` lists the devices OpenRGB has found.
@@ -40,9 +41,14 @@ alien-light run --layout pc-layout.toml --sweep x
 4. `alien-light run` with `--device` makes a device follow the load. Write its name exactly as it's listed, and repeat `--device` for more.
 5. `identify` lights only the LEDs you choose, so you can see where they are. They run from blue at the first to red at the last, and the rest of that device goes dark. Count the LEDs from 0 in the zone. If two devices share a name, add `--location` with a piece of the location that only one of them has.
 6. `check` says what's wrong with a layout, or that it's fine. A layout is a file that says where your LEDs are. It can describe any space, though a PC is what Alien Light works with today. Copy [docs/example-layout.toml](docs/example-layout.toml) to start your own, because it explains each field.
-7. `alien-light run` with `--layout` and `--dry-run` prints the colours as the load climbs from the lowest LEDs to the highest. Below each update, it lists the parts that changed, with the colours of their lowest and highest LEDs.
+7. `alien-light run` with `--layout` and `--dry-run` prints the colours as the load climbs from the lowest LEDs to the highest. Below each update, it lists the parts that changed, with the colours of their lowest and highest LEDs. With `--sweep`, they're the first and last LEDs along the path instead.
 8. `alien-light run` with only `--layout` sends those colours to the devices in the layout, and changes no others. An LED on them that's in no part shows the whole load's colour. If the layout has a mistake, it says what `check` would, and changes nothing.
 9. `--sweep` makes the load run along the lowest LEDs, climb, then run back along the highest ones. Without it, LEDs at one height all change together. Choose which way it runs along the lowest ones: `x` is to the right, `-x` to the left, `y` away from you, and `-y` towards you. Add `--dry-run` to see the colours first.
+10. `alien-light run` with `--simulate-load` follows a simulated load instead of this PC's, so you can try the lights without making the PC work. It still changes the devices, unless you add `--dry-run`. Give it one of these:
+    - A whole number from 0 to 100 holds that load.
+    - `rise` climbs from 0 to 100 over 30 seconds, holds for 10, falls over 30, and holds for 10.
+    - `jump` goes from 0 to 100 after a second, then changes over every 8 seconds.
+    - `blips` is an idle PC with small bumps.
 
 Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and lists any it couldn't. Then it lists how many colour updates each device got. A device doesn't go back to the effect it had before.
 

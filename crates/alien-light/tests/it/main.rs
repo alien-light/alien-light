@@ -8,6 +8,7 @@ mod identify;
 mod listing;
 mod load;
 mod manual;
+mod readings;
 mod run;
 
 use std::process::{Command, Output};
