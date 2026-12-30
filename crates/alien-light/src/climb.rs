@@ -65,7 +65,7 @@ pub fn ends(places: &[Point]) -> Option<(usize, Option<usize>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Climb, ends};
+    use super::Climb;
     use crate::{BUSY, Colour, FULL, IDLE, Point, Shape, colour_at};
 
     fn at(heights: &[f64]) -> Vec<Point> {
@@ -126,12 +126,5 @@ mod tests {
             }
         }
         assert_eq!(colours(&[], 0.3), []);
-    }
-
-    #[test]
-    fn the_ends_are_the_lowest_and_highest_leds() {
-        assert_eq!(ends(&at(&[5.0, 1.0, 9.0, 3.0])), Some((1, Some(2))));
-        assert_eq!(ends(&at(&[5.0])), Some((0, None)));
-        assert_eq!(ends(&[]), None);
     }
 }

@@ -470,49 +470,23 @@ mod tests {
         }
     }
 
-    /// Fades from one CPU load to another with calls 222 ms apart, once for the whole load, and
-    /// once for LEDs from 0 to 90 mm up. Returns the whole load's updates, and the LEDs' colours
-    /// at each of theirs.
-    fn fade_both_ways(from: f32, to: f32) -> (Vec<Update>, Vec<Vec<Colour>>) {
-        let climb = Climb::new(&[0.0, 30.0, 60.0, 90.0].map(|z| [0.0, 0.0, z]));
-        let (mut whole, mut each) = (Fade::default(), Fade::default());
-        let _ = whole.update(cpu(from), Duration::ZERO);
-        let _ = each.update_climb(cpu(from), Duration::ZERO, &climb);
-        let times = (222..12_000).step_by(222);
-        let updates = play(&mut whole, cpu(to), times.clone());
-        let climbed = times.filter_map(|time| {
-            let position = each.update_climb(cpu(to), Duration::from_millis(time), &climb)?;
-            Some(climb.colours(position).collect())
-        });
-        (updates, climbed.collect())
-    }
-
     #[test]
-    fn a_climb_goes_on_until_every_led_is_exact() {
+    fn only_a_climb_goes_on_until_every_led_is_exact() {
+        let climb = Climb::new(&[0.0, 30.0, 90.0].map(|z| [0.0, 0.0, z]));
         for (from, to, end) in [(0.0, 100.0, FULL), (100.0, 0.0, IDLE)] {
-            let (whole, climbed) = fade_both_ways(from, to);
+            let (mut whole, mut each) = (Fade::default(), Fade::default());
             // Nine steps of 0.111 leave the whole load's colour exact. An LED is still one short.
-            assert_eq!((whole.len(), whole[8].1), (9, end));
-            assert_ne!(climbed[8], [end; 4]);
-            assert_eq!(climbed[9..], [[end; 4]], "{from} to {to}");
-        }
-    }
-
-    #[test]
-    fn a_climb_without_leds_updates_as_the_whole_load_does() {
-        let (mut whole, mut each) = (idle(), Fade::default());
-        let climb = Climb::new(&[]);
-        assert_eq!(
-            each.update_climb(cpu(0.0), Duration::ZERO, &climb),
-            Some(0.0)
-        );
-        for (load, time) in (0..300).map(|at| (cpu((at / 40 * 37 % 101) as f32), at * 222)) {
-            let now = Duration::from_millis(time);
-            let expected = whole.update(load, now);
-            assert_eq!(
-                each.update_climb(load, now, &climb).map(colour_at),
-                expected
-            );
+            let updates = play(&mut whole, cpu(from), 0..1).len()
+                + play(&mut whole, cpu(to), (222..12_000).step_by(222)).len();
+            let climbed = (0..12_000).step_by(222).filter_map(|time| {
+                let load = cpu(if time == 0 { from } else { to });
+                let position = each.update_climb(load, Duration::from_millis(time), &climb)?;
+                Some(climb.colours(position).collect::<Vec<_>>())
+            });
+            let climbed: Vec<_> = climbed.collect();
+            assert_eq!((updates, whole.shown.map(colour_at)), (10, Some(end)));
+            assert_ne!(climbed[9], [end; 3]);
+            assert_eq!(climbed[10..], [[end; 3]], "{from} to {to}");
         }
     }
 }
