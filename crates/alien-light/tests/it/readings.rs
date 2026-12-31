@@ -7,7 +7,7 @@ use alien_light_openrgb_fake::{FakeServer, Fault, sample_devices};
 use crate::{
     alien_light,
     check::{in_file, layout, part},
-    first_lines, wait_until,
+    ended, first_lines, wait_until,
 };
 
 const NOTE: &str = "Alien Light is following a simulated load, not this PC's. To follow this PC's, \
@@ -94,7 +94,7 @@ fn a_wrong_command_with_a_simulated_load_says_only_what_is_wrong() {
         (&["--simulate-load="], 2, values),
         (&["--simulate-load", "--dry-run"], 2, values),
     ] {
-        let output = run(&server, extra).output().unwrap();
+        let output = ended(&mut run(&server, extra));
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(code), "{extra:?}: {errors}");
         assert!(errors.contains(reason), "{extra:?}: {errors}");

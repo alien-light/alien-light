@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::{alien_light, first_lines};
+use crate::{alien_light, ended, first_lines};
 
 /// Checks that `colour` is `#` and six hex digits.
 #[track_caller]
@@ -17,7 +17,7 @@ fn check_colour(colour: &str) {
 #[test]
 fn load_reads_this_computer() {
     let start = Instant::now();
-    let output = alien_light().args(["load", "--json"]).output().unwrap();
+    let output = ended(alien_light().args(["load", "--json"]));
     // The CPU's first reading is false, and the next one has to be this much later.
     let took = start.elapsed();
     assert!(took >= Duration::from_millis(200), "{took:?}");

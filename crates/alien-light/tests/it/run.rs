@@ -9,6 +9,8 @@ use std::{
 
 use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
 
+#[cfg(unix)]
+use crate::ends;
 use crate::{
     alien_light,
     check::{in_file, layout, point},
@@ -241,12 +243,13 @@ fn no_command_asks_for_a_rescan_when_it_starts() {
 /// Sends a signal, and returns what the program did about it. This uses the `kill` program, because
 /// the standard library can't send these signals yet.
 #[cfg(unix)]
+#[track_caller]
 pub(crate) fn stop(child: Child, signal: &str) -> Output {
     let mut kill = Command::new("kill");
     let sent = kill.args(["-s", signal, &child.id().to_string()]).status();
     let sent = sent.unwrap();
     assert!(sent.success(), "{sent}");
-    let output = child.wait_with_output().unwrap();
+    let output = ends(child, &format!("have stopped after the signal {signal}"));
     assert!(output.status.success(), "{signal}: {:?}", output.status);
     output
 }

@@ -7,7 +7,7 @@ use std::{
 
 use alien_light_openrgb_fake::{Device, FakeServer, Fault, sample_devices};
 
-use crate::{alien_light, printed};
+use crate::{alien_light, ended, printed};
 
 const VARIABLE: &str = "ALIEN_LIGHT_COMPLETE";
 /// About a second, with room for a busy test runner.
@@ -35,7 +35,7 @@ fn offered_at(shell: &str, words: &[&str], index: Option<usize>) -> Vec<String> 
         let index = index.unwrap_or(words.len());
         command.env("_CLAP_COMPLETE_INDEX", index.to_string());
     }
-    let text = printed(command.output().unwrap());
+    let text = printed(ended(&mut command));
     // fish and PowerShell get a description after a tab, and zsh after a colon.
     let values = text.lines().map(|line| {
         let end = if shell == "zsh" { ':' } else { '\t' };
@@ -68,7 +68,7 @@ fn names_offered(shell: &str, names: &[&str]) -> Vec<String> {
 #[test]
 fn each_shell_gets_a_script_that_asks_the_program() {
     for shell in ["fish", "bash", "zsh", "powershell"] {
-        let script = printed(alien_light().env(VARIABLE, shell).output().unwrap());
+        let script = printed(ended(alien_light().env(VARIABLE, shell)));
         assert!(script.contains(VARIABLE), "{shell}: {script}");
         assert!(script.contains("alien-light"), "{shell}: {script}");
     }
@@ -96,11 +96,8 @@ fn the_patterns_of_a_simulated_load_are_offered_in_each_shell() {
 
 #[test]
 fn another_programs_variable_changes_nothing() {
-    let output = alien_light()
-        .env("COMPLETE", "fish")
-        .arg("--skill")
-        .output();
-    assert_eq!(printed(output.unwrap()), include_str!("../../SKILL.md"));
+    let output = ended(alien_light().env("COMPLETE", "fish").arg("--skill"));
+    assert_eq!(printed(output), include_str!("../../SKILL.md"));
 }
 
 #[test]

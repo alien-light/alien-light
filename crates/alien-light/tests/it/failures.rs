@@ -7,7 +7,7 @@ use std::{
 
 use alien_light_openrgb_fake::{Fault, sample_devices};
 
-use crate::{devices, run};
+use crate::{devices, ended, run};
 
 /// Checks that an error goes only to standard error, and starts with `advice`.
 #[track_caller]
@@ -33,7 +33,7 @@ fn not_running_says_to_start_it() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let port = held.local_addr().unwrap().port();
-    let output = devices(port, &[]).output().unwrap();
+    let output = ended(&mut devices(port, &[]));
     let advice = format!(
         "Error: OpenRGB isn't running, or its server is off. Start OpenRGB, then choose Start \
          Server on its SDK Server tab.\n\nCaused by:\n    0: couldn't connect to port {port}\n"
@@ -76,7 +76,7 @@ fn a_damaged_reply_says_to_check_the_port() {
 #[test]
 fn a_wrong_port_is_a_usage_error() {
     for port in ["0", "65536", "devices"] {
-        let output = devices(port, &[]).output().unwrap();
+        let output = ended(&mut devices(port, &[]));
         check(
             &output,
             2,

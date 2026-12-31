@@ -37,7 +37,7 @@ fn devices(port: impl ToString, extra: &[&str]) -> Command {
 /// Runs the command against a fake server that lists `known`.
 fn run(known: Vec<Device>, fault: Fault, extra: &[&str]) -> Output {
     let server = FakeServer::start(known, fault);
-    devices(server.port(), extra).output().unwrap()
+    ended(&mut devices(server.port(), extra))
 }
 
 /// Longer than any test waits for the program. It's shorter than nextest's own limit, so a program
@@ -119,6 +119,13 @@ fn first_lines(command: &mut Command, count: usize) -> (Vec<String>, String) {
 /// Runs a command that should end by itself, and fails if it's still going much later.
 #[track_caller]
 fn ended(command: &mut Command) -> Output {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    ends(command.spawn().unwrap(), "have ended by itself")
+}
+
+/// Waits for the program to end, and fails with what it said if it's still going much later.
+#[track_caller]
+fn ends(mut child: Child, expected: &str) -> Output {
     // The program can't end while a pipe is full, so other threads read both as it runs.
     fn read(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
         thread::spawn(move || {
@@ -128,8 +135,6 @@ fn ended(command: &mut Command) -> Output {
         })
     }
     let started = Instant::now();
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().unwrap();
     let stdout = read(child.stdout.take().unwrap());
     let stderr = read(child.stderr.take().unwrap());
     let mut has_ended = false;
@@ -144,7 +149,7 @@ fn ended(command: &mut Command) -> Output {
         stderr: stderr.join().unwrap(),
     };
     let [said, errors] = [&output.stdout, &output.stderr].map(|each| String::from_utf8_lossy(each));
-    assert!(has_ended, "it should have ended by itself: {said}{errors}");
+    assert!(has_ended, "it should {expected}: {said}{errors}");
     output
 }
 
