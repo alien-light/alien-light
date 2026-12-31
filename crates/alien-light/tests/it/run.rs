@@ -1,10 +1,13 @@
 //! What `alien-light run` does to the devices, through a fake OpenRGB server.
 
-#[cfg(unix)]
-use std::time::{Duration, Instant};
 use std::{
     net::{Ipv4Addr, TcpListener},
     process::{Child, Command, Output, Stdio},
+};
+#[cfg(unix)]
+use std::{
+    thread,
+    time::{Duration, Instant},
 };
 
 use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
@@ -276,6 +279,26 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_devices_blue() {
             assert!(gap >= Duration::from_millis(200), "{gap:?}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_the_program_for_a_while_is_not_a_sleep() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let mut command = run(&server, &["Fan Hub"]);
+    let mut child = command.args(["--simulate-load", "50"]).spawn().unwrap();
+    // Its mode, its colour, and the repeat. Nothing more is due after that.
+    wait_until(&mut child, || server.changes().len() >= 3);
+    let pid = child.id().to_string();
+    for (signal, wait) in [("STOP", 3_500), ("CONT", 1_000)] {
+        let sent = Command::new("kill").args(["-s", signal, &pid]).status();
+        assert!(sent.unwrap().success(), "{signal}");
+        thread::sleep(Duration::from_millis(wait));
+    }
+    // A sleep would have set it up again at once.
+    let changes = server.changes();
+    stop(child, "INT");
+    assert_eq!(changes.len(), 3, "{changes:?}");
 }
 
 #[cfg(unix)]

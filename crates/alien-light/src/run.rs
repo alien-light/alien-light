@@ -17,7 +17,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::Duration,
 };
 
 use alien_light::{Climb, Colour, Direction, Fade, IDLE, Load, UPDATE_GAP, colour_at};
@@ -30,6 +30,7 @@ use crate::{
     layout::{self, Part},
     load::UPDATES_PER_READING,
     readings::{self, SimulatedLoad},
+    sleep::Stopwatch,
     target::Target,
     untrusted::clean,
 };
@@ -53,8 +54,8 @@ pub(crate) const QUICK: Duration = Duration::from_secs(1);
 /// longer than the gaps in a fade, so only a settled colour is repeated, and soon enough that a
 /// wrong one doesn't show for long.
 const REPEAT_AFTER: Duration = Duration::from_secs(1);
-/// A pause takes about [`UPDATE_GAP`]. If the time of day moved by more than this, the PC was
-/// probably asleep.
+/// How much longer the PC has to have slept than at the last look to count as a sleep. The time
+/// it has slept is only known to about a second.
 const ASLEEP: Duration = Duration::from_secs(2);
 /// How long after waking to ask OpenRGB for a rescan, and then set the devices up a second time.
 ///
@@ -111,7 +112,7 @@ fn follow(
     plan: impl Fn(&[Device], &str) -> Result<Plan>,
 ) -> Result<io::Result<()>> {
     // Until the end of the wait, Ctrl+C isn't handled, so it ends the program at once.
-    let mut outside = Terminal(Instant::now());
+    let mut outside = Terminal(Stopwatch::start());
     let (client, found, plan) = wait_until_ready(port, wait, &mut outside, plan)?;
     let stop = stop_flag()?;
     let loads = readings::start(simulated)?;
@@ -363,8 +364,8 @@ pub(crate) fn channels(colour: Colour) -> [u8; 3] {
 trait Outside {
     /// The time since any fixed moment. It can stand still while the PC sleeps.
     fn now(&self) -> Duration;
-    /// The time of day, which moves on while the PC sleeps.
-    fn clock(&self) -> SystemTime;
+    /// How long the PC has slept since any fixed moment, or `None` if that can't be read.
+    fn asleep(&self) -> Option<Duration>;
     /// How long a normal try to recover waits for each reply.
     fn quick(&self) -> Duration {
         QUICK
@@ -375,23 +376,27 @@ trait Outside {
 }
 
 /// The real time since the start, and standard error.
-struct Terminal(Instant);
+struct Terminal(Stopwatch);
 
 impl Outside for Terminal {
     fn now(&self) -> Duration {
         self.0.elapsed()
     }
 
-    fn clock(&self) -> SystemTime {
-        SystemTime::now()
+    fn asleep(&self) -> Option<Duration> {
+        self.0.asleep()
     }
 
     fn pause(&mut self, client: Option<&mut Client>) -> Result<(), Error> {
-        let Some(client) = client else {
+        let from = self.now();
+        let paused = if let Some(client) = client {
+            client.wait(UPDATE_GAP)
+        } else {
             thread::sleep(UPDATE_GAP);
-            return Ok(());
+            Ok(())
         };
-        client.wait(UPDATE_GAP)
+        self.0.note_pause(from, UPDATE_GAP);
+        paused
     }
 
     /// The devices still follow the load if standard error is closed.
@@ -529,8 +534,8 @@ struct Run<O> {
     /// When to ask for the rescan after waking. It stays due while OpenRGB is away, because it may
     /// be the same OpenRGB that comes back. A sleep before then moves it.
     awake_at: Option<Duration>,
-    /// When the last pause ended, and the time of day then.
-    paused_at: (Duration, SystemTime),
+    /// How long the PC had slept when that could last be read.
+    asleep: Option<Duration>,
 }
 
 impl<O: Outside> Run<O> {
@@ -555,7 +560,7 @@ impl<O: Outside> Run<O> {
             connect_at: Duration::ZERO,
             set_up_at: Duration::ZERO,
             awake_at: None,
-            paused_at: (outside.now(), outside.clock()),
+            asleep: outside.asleep(),
             outside,
         };
         run.match_up(found);
@@ -787,20 +792,14 @@ impl<O: Outside> Run<O> {
 
     /// Waits for the next turn. If the PC slept, the devices are due to be set up again now, and
     /// again after the rescan that's due after [`AWAKE`].
-    ///
-    /// The time spent working since the last pause doesn't count as sleep, because a slow answer
-    /// would set the devices up again each time. That time leaves out sleep on Linux and includes
-    /// it on Windows, so only there can sleep that starts outside a pause go unnoticed.
     fn pause(&mut self) -> Result<(), Error> {
-        let worked = self.outside.now().saturating_sub(self.paused_at.0);
         let client = (self.link != Link::Lost).then_some(&mut self.client);
         let paused = self.outside.pause(client);
-        let (now, clock) = (self.outside.now(), self.outside.clock());
-        let last = mem::replace(&mut self.paused_at, (now, clock)).1;
-        let slept = clock
-            .duration_since(last)
-            .is_ok_and(|time| time > worked.saturating_add(ASLEEP));
-        if slept {
+        let now = self.outside.now();
+        let asleep = self.outside.asleep().or(self.asleep);
+        let last = mem::replace(&mut self.asleep, asleep);
+        let slept = asleep.zip(last).map(|(now, last)| now.saturating_sub(last));
+        if slept.is_some_and(|time| time > ASLEEP) {
             self.awake_at = Some(now.saturating_add(AWAKE));
             self.followers.iter_mut().for_each(Follower::reset);
         }
@@ -834,8 +833,9 @@ impl<O: Outside> Run<O> {
     }
 
     /// Sends the idle colour twice to each device that was changed. If the list has just changed,
-    /// it waits for that to settle, but it doesn't wait for OpenRGB to come back. A list that's
-    /// still changing at the end, as in a rescan, is read as it is.
+    /// it waits for that to settle, but it doesn't wait for OpenRGB to come back. If a device it
+    /// has to leave blue isn't listed, it waits as long for that, because OpenRGB can be part-way
+    /// through a rescan. A list that's still changing at the end is read as it is.
     fn leave_idle(&mut self) -> Result<(), Error> {
         self.leaving = true;
         for each in &mut self.followers {
@@ -862,10 +862,19 @@ impl<O: Outside> Run<O> {
                 each.repeat_at = each.repeat_at.map(|_| Duration::MAX);
             }
             self.recover(updated)?;
-            if self.link == Link::Ready || self.outside.now() >= end {
+            let missing = |each: &Follower| each.changed && each.device.is_none();
+            let settled = self.link == Link::Ready && !self.followers.iter().any(missing);
+            if settled || self.outside.now() >= end {
                 break;
             }
             self.pause()?;
+            // Nothing is sent here, so a device that refused its blue isn't sent it over and over.
+            while self.link == Link::Ready && self.outside.now() < end {
+                self.pause()?;
+            }
+            if self.link == Link::Ready {
+                break;
+            }
         }
         let left = self.followers.iter().filter(|each| each.changed);
         let left: Vec<_> = left.map(|each| each.label.as_str()).collect();
@@ -1102,7 +1111,7 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         },
         thread,
-        time::{Duration, Instant, SystemTime},
+        time::{Duration, Instant},
     };
 
     use alien_light::{Direction, Load, UPDATE_GAP};
@@ -1133,7 +1142,7 @@ mod tests {
     struct Stage {
         server: FakeServer,
         now: Duration,
-        clock: SystemTime,
+        asleep: Option<Duration>,
         quick: Duration,
         stop: Arc<AtomicBool>,
         events: Vec<Event>,
@@ -1152,7 +1161,7 @@ mod tests {
             Self {
                 server,
                 now: Duration::ZERO,
-                clock: SystemTime::now(),
+                asleep: Some(Duration::from_hours(1)),
                 quick: QUICK,
                 stop: Arc::default(),
                 events: events.to_vec(),
@@ -1197,8 +1206,8 @@ mod tests {
             self.now
         }
 
-        fn clock(&self) -> SystemTime {
-            self.clock
+        fn asleep(&self) -> Option<Duration> {
+            self.asleep
         }
 
         fn quick(&self) -> Duration {
@@ -1209,7 +1218,6 @@ mod tests {
             self.note();
             self.connected = client.is_some();
             self.now = self.now.saturating_add(UPDATE_GAP);
-            self.clock = self.clock.checked_add(UPDATE_GAP).unwrap();
             let arriving = self.play_events();
             client.map_or(Ok(()), |client| client.wait(arriving))
         }
@@ -1721,7 +1729,8 @@ mod tests {
         let events: [Event; 2] = [(2_000, no_list), (7_200, stop_now)];
         let (_, stage, _) = play(&[50.0; 20], Fault::None, &events);
         assert_eq!(set_ups(&stage.sent[6..8]), [(8_200, 4, IDLE)]);
-        assert_eq!(stage.sent[8..], [(8_200, 4, IDLE)]);
+        // Its second waits until the time is up, because Two could still turn up.
+        assert_eq!(stage.sent[8..], [(8_400, 4, IDLE)]);
     }
 
     #[test]
@@ -1862,9 +1871,7 @@ mod tests {
 
     #[test]
     fn waking_sets_the_devices_up_at_once_and_after_one_rescan_10_seconds_later() {
-        // A clock that's put back isn't sleep.
-        let back: Event = (3_000, |stage| stage.clock -= Duration::from_hours(1));
-        let (_, stage, _) = play(&[50.0; 40], Fault::None, &[back, (6_000, sleep)]);
+        let (_, stage, _) = play(&[50.0; 40], Fault::None, &[(6_000, sleep)]);
         // Each time, both devices get their mode and colour, and then the repeat a second later.
         // The list's news takes a turn to arrive, and then the list has to settle.
         let turns = [(0, [1, 2]), (6_000, [1, 2]), (17_200, [4, 5])];
@@ -1882,8 +1889,9 @@ mod tests {
 
     /// Makes the PC sleep.
     fn sleep(stage: &mut Stage) {
-        let night = Duration::from_hours(8);
-        stage.clock = stage.clock.checked_add(night).unwrap();
+        stage.asleep = stage
+            .asleep
+            .map(|time| time.saturating_add(Duration::from_hours(8)));
     }
 
     #[test]
@@ -1964,6 +1972,14 @@ mod tests {
             assert_eq!(stage.said, [ASKED], "{at}");
         }
 
+        // The list has been empty for so long that it was read, and no device is there to stop.
+        let empty: Event = (12_200, |stage| stage.server.set_devices(Vec::new()));
+        let early: Event = (13_400, stop);
+        let events = [slept, empty, early, (14_000, find)];
+        let (_, stage, _) = play(&[50.0; 30], Fault::None, &events);
+        let blue = [4, 5].map(|id| (14_600, id, IDLE));
+        assert_eq!(set_ups(&stage.sent[12..16]), blue, "{:?}", stage.said);
+
         // One that comes due while it waits for a changed list isn't asked for.
         let change: Event = (11_400, |stage| {
             stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
@@ -2001,16 +2017,17 @@ mod tests {
     }
 
     #[test]
-    fn only_time_that_no_work_explains_counts_as_sleep() {
+    fn only_more_than_2_seconds_of_sleep_counts() {
         let mut run = start();
-        let away = Duration::from_secs(3);
-        // A slow answer moves both clocks.
-        run.outside.now += away;
-        run.outside.clock += away;
-        run.pause().unwrap();
-        assert_eq!(run.awake_at, None);
-        // Sleep can move only the time of day.
-        run.outside.clock += away;
+        let start = run.outside.asleep.unwrap();
+        // It's rounded, so it can move this far by itself. A reading that fails isn't a sleep, and
+        // nor is the next one that works.
+        for asleep in [Some(start + super::ASLEEP), None, Some(start)] {
+            run.outside.asleep = asleep;
+            run.pause().unwrap();
+            assert_eq!(run.awake_at, None, "{asleep:?}");
+        }
+        run.outside.asleep = Some(start + Duration::from_secs(3));
         run.pause().unwrap();
         assert_eq!(run.awake_at, Some(run.outside.now + super::AWAKE));
     }
@@ -2258,6 +2275,23 @@ mod tests {
         let expected = "Colour updates sent:\n  4  RAM (0x19)\n  4  RAM (bus 2, 0x1a)\n";
         assert_eq!(counts, expected);
         assert!(stage.said.is_empty(), "{:?}", stage.said);
+    }
+
+    #[test]
+    fn stopping_waits_for_a_missing_device_without_repeating_a_refused_blue() {
+        let lose_two: Event = (2_000, |stage| {
+            stage.server.set_devices(list(&[(1, "One")]));
+        });
+        let stop: Event = (5_000, |stage| {
+            stage.server.set_fault(refuse(1050));
+            stage.stop.store(true, Ordering::SeqCst);
+        });
+        let (_, stage, _) = play(&[50.0; 10], Fault::None, &[lose_two, stop]);
+        assert_eq!(stage.milliseconds(), 6_200);
+        let blue: Vec<_> = stage.sent.iter().filter(|sent| sent.2 == IDLE).collect();
+        assert_eq!(blue, [&(5_000, 1, IDLE)]);
+        let left = "These devices couldn't be set to blue:\n  One\n  Two";
+        assert_eq!(stage.said.last().unwrap(), left);
     }
 
     #[test]

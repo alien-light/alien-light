@@ -22,6 +22,7 @@ mod load;
 mod meter;
 mod readings;
 mod run;
+mod sleep;
 mod target;
 mod untrusted;
 
