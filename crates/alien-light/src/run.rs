@@ -4,6 +4,7 @@
 //!
 //! It changes only the devices named, and leaves them in the idle colour when it stops. Once it
 //! has started, it carries on through a restart of OpenRGB, a changed list, and the PC sleeping.
+//! After a sleep, it asks OpenRGB to detect its devices again, once.
 
 use std::{
     collections::BTreeSet,
@@ -55,8 +56,11 @@ const REPEAT_AFTER: Duration = Duration::from_secs(1);
 /// A pause takes about [`UPDATE_GAP`]. If the time of day moved by more than this, the PC was
 /// probably asleep.
 const ASLEEP: Duration = Duration::from_secs(2);
-/// How long after waking to set the devices up a second time. A device can still be waking the
-/// first time, and OpenRGB can load a profile of its own.
+/// How long after waking to ask OpenRGB for a rescan, and then set the devices up a second time.
+///
+/// A device can lose more in a sleep than its mode and colours, and OpenRGB resets some only when
+/// it detects them. By now USB devices have had time to wake, and OpenRGB has loaded any profile of
+/// its own.
 const AWAKE: Duration = Duration::from_secs(10);
 /// The shortest time between two looks for a device while [`wait_until_ready`] waits.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
@@ -522,7 +526,8 @@ struct Run<O> {
     /// When it can next read a changed list, after it last sent a device's mode. A refused mode
     /// doesn't count, because [`Follower::retry_at`] already holds that device back.
     set_up_at: Duration,
-    /// When to set them up a second time after waking.
+    /// When to ask for the rescan after waking. It stays due while OpenRGB is away, because it may
+    /// be the same OpenRGB that comes back. A sleep before then moves it.
     awake_at: Option<Duration>,
     /// When the last pause ended, and the time of day then.
     paused_at: (Duration, SystemTime),
@@ -768,15 +773,20 @@ impl<O: Outside> Run<O> {
             self.said = self.link;
             self.outside.say(&news);
         }
+        self.forget_devices();
+        Ok(())
+    }
+
+    /// Forgets the devices, so nothing is sent to them until the list is read again.
+    fn forget_devices(&mut self) {
         for follower in &mut self.followers {
             follower.reset();
             follower.device = None;
         }
-        Ok(())
     }
 
     /// Waits for the next turn. If the PC slept, the devices are due to be set up again now, and
-    /// again after [`AWAKE`].
+    /// again after the rescan that's due after [`AWAKE`].
     ///
     /// The time spent working since the last pause doesn't count as sleep, because a slow answer
     /// would set the devices up again each time. That time leaves out sleep on Linux and includes
@@ -792,15 +802,40 @@ impl<O: Outside> Run<O> {
             .is_ok_and(|time| time > worked.saturating_add(ASLEEP));
         if slept {
             self.awake_at = Some(now.saturating_add(AWAKE));
-        }
-        if slept || self.awake_at.take_if(|at| *at <= now).is_some() {
             self.followers.iter_mut().for_each(Follower::reset);
         }
-        self.recover(paused)
+        self.recover(paused)?;
+        let due = self.awake_at.is_some_and(|at| at <= now);
+        if due && self.link != Link::Lost && !self.leaving {
+            return self.rescan();
+        }
+        Ok(())
+    }
+
+    /// Asks OpenRGB to detect its devices again, and never asks twice for one sleep once that's
+    /// sent. It then waits for the list to settle as if that had changed, so the devices are set up
+    /// again whether OpenRGB does it, refuses, or doesn't answer.
+    fn rescan(&mut self) -> Result<(), Error> {
+        let before = self.client.last_change();
+        let asked = self.client.rescan();
+        if self.client.last_change() != before {
+            self.awake_at = None;
+            self.outside
+                .say("The PC slept, so Alien Light is asking OpenRGB to look for devices again.");
+        }
+        if asked.is_ok() {
+            self.link = Link::Changed;
+            self.changed_at = self.outside.now();
+            // The line above has said why the list changes.
+            self.said = self.said.max(Link::Changed);
+            self.forget_devices();
+        }
+        self.recover(asked)
     }
 
     /// Sends the idle colour twice to each device that was changed. If the list has just changed,
-    /// it waits for that to settle, but it doesn't wait for OpenRGB to come back.
+    /// it waits for that to settle, but it doesn't wait for OpenRGB to come back. A list that's
+    /// still changing at the end, as in a rescan, is read as it is.
     fn leave_idle(&mut self) -> Result<(), Error> {
         self.leaving = true;
         for each in &mut self.followers {
@@ -816,6 +851,9 @@ impl<O: Outside> Run<O> {
                 // One that has nothing to undo counts as blue already, so it's sent nothing.
                 each.current = !each.changed;
                 each.retry_at = Duration::ZERO;
+            }
+            if self.outside.now() >= end {
+                self.changed_at = Duration::ZERO;
             }
             let updated = self.update();
             for each in &mut self.followers {
@@ -1083,6 +1121,7 @@ mod tests {
     const IDLE: Option<[u8; 3]> = Some([0x2a, 0x5c, 0xff]);
     const BUSY: Option<[u8; 3]> = Some([0xa0, 0x20, 0xff]);
     const FULL: Option<[u8; 3]> = Some([0xff, 0x1f, 0x3a]);
+    const ASKED: &str = "The PC slept, so Alien Light is asking OpenRGB to look for devices again.";
 
     /// Something that happens at a made-up millisecond.
     type Event = (u64, fn(&mut Stage));
@@ -1100,6 +1139,8 @@ mod tests {
         events: Vec<Event>,
         sent: Vec<Sent>,
         said: Vec<String>,
+        /// When it said that it's asking for a rescan.
+        rescans: Vec<u64>,
         /// Whether the last pause was given a client to wait through.
         connected: bool,
         /// Whether a device's LEDs can differ. `sent` then has only the first one's colour.
@@ -1117,6 +1158,7 @@ mod tests {
                 events: events.to_vec(),
                 sent: Vec::new(),
                 said: Vec::new(),
+                rescans: Vec::new(),
                 connected: false,
                 by_layout,
             }
@@ -1174,6 +1216,16 @@ mod tests {
 
         fn say(&mut self, news: &str) {
             self.said.push(news.to_owned());
+            if news != ASKED {
+                return;
+            }
+            self.rescans.push(self.milliseconds());
+            // Nothing in `run` waits for the answer, so this does, or made-up time would outrun it.
+            let started = Instant::now();
+            while self.server.rescans().len() < self.rescans.len() {
+                assert!(started.elapsed() < PATIENCE, "it said so, but sent nothing");
+                thread::yield_now();
+            }
         }
     }
 
@@ -1246,6 +1298,8 @@ mod tests {
         });
         let ended = run.until_stopped(loads);
         run.outside.note();
+        let rescans = run.outside.server.rescans().len();
+        assert_eq!(rescans, run.outside.rescans.len(), "it says so each time");
         let counts = run.counts();
         (ended.map_err(|error| error.kind()), run.outside, counts)
     }
@@ -1807,22 +1861,117 @@ mod tests {
     }
 
     #[test]
-    fn waking_sets_the_devices_up_at_once_and_10_seconds_later() {
-        let (_, stage, _) = play(
-            &[50.0; 30],
-            Fault::None,
-            &[
-                // A clock that's put back isn't sleep.
-                (3_000, |stage| stage.clock -= Duration::from_hours(1)),
-                (6_000, |stage| stage.clock += Duration::from_hours(8)),
-            ],
-        );
+    fn waking_sets_the_devices_up_at_once_and_after_one_rescan_10_seconds_later() {
+        // A clock that's put back isn't sleep.
+        let back: Event = (3_000, |stage| stage.clock -= Duration::from_hours(1));
+        let (_, stage, _) = play(&[50.0; 40], Fault::None, &[back, (6_000, sleep)]);
         // Each time, both devices get their mode and colour, and then the repeat a second later.
-        for (sent, at) in stage.sent.chunks(6).zip([0, 6_000, 16_000]) {
-            assert_eq!(set_ups(&sent[..4]), [(at, 1, BUSY), (at, 2, BUSY)]);
-            assert_eq!(sent[4..], [(at + 1_000, 1, BUSY), (at + 1_000, 2, BUSY)]);
+        // The list's news takes a turn to arrive, and then the list has to settle.
+        let turns = [(0, [1, 2]), (6_000, [1, 2]), (17_200, [4, 5])];
+        for (sent, (at, ids)) in stage.sent.chunks(6).zip(turns) {
+            assert_eq!(set_ups(&sent[..4]), ids.map(|id| (at, id, BUSY)));
+            assert_eq!(sent[4..], ids.map(|id| (at + 1_000, id, BUSY)));
         }
-        assert_eq!(stage.sent[18..], [1, 2, 1, 2].map(|id| (30_000, id, IDLE)));
+        assert_eq!(stage.sent[18..], [4, 5, 4, 5].map(|id| (40_000, id, IDLE)));
+        assert_eq!(
+            (stage.rescans, stage.said),
+            (vec![16_000], vec![ASKED.to_owned()])
+        );
+        assert_eq!(stage.server.connections(), 1);
+    }
+
+    /// Makes the PC sleep.
+    fn sleep(stage: &mut Stage) {
+        let night = Duration::from_hours(8);
+        stage.clock = stage.clock.checked_add(night).unwrap();
+    }
+
+    #[test]
+    fn each_sleep_gets_its_own_rescan_unless_the_next_comes_first() {
+        for (sleeps, rescans) in [
+            ([6_000, 20_000], &[16_000, 30_000][..]),
+            ([6_000, 9_000], &[19_000]),
+        ] {
+            let events = sleeps.map(|at| (at, sleep as fn(&mut Stage)));
+            let (_, stage, _) = play(&[50.0; 45], Fault::None, &events);
+            assert_eq!(stage.rescans, rescans, "{sleeps:?}");
+        }
+    }
+
+    #[test]
+    fn the_devices_are_set_up_again_even_if_openrgb_does_not_rescan() {
+        let refused = Fault::Refused {
+            device: 0,
+            kind: 140,
+            status: 5,
+        };
+        for fault in [refused, Fault::Ignored(140)] {
+            let (_, stage, _) = play(&[50.0; 40], fault.clone(), &[(6_000, sleep)]);
+            // No news of a change comes, so only the list's own second holds it back.
+            let again = [1, 2].map(|id| (17_000, id, BUSY));
+            assert_eq!(set_ups(&stage.sent[12..16]), again, "{fault:?}");
+            let repeats = [1, 2].map(|id| (18_000, id, BUSY));
+            assert_eq!(stage.sent[16..18], repeats, "{fault:?}");
+            let once = (vec![16_000], vec![ASKED.to_owned()]);
+            assert_eq!((stage.rescans, stage.said), once, "{fault:?}");
+        }
+    }
+
+    #[test]
+    fn a_connection_lost_to_a_rescan_does_not_bring_another() {
+        let quick: Event = (0, |stage| stage.quick = Duration::from_millis(100));
+        for fault in [Fault::Silent(140), Fault::Raw(140, Vec::new())] {
+            let (_, stage, _) = play(&[50.0; 40], fault.clone(), &[quick, (6_000, sleep)]);
+            assert_eq!(stage.rescans, [16_000], "{fault:?}");
+            assert_eq!(stage.server.connections(), 2, "{fault:?}");
+            let again = set_ups(&stage.sent[12..16]);
+            assert_eq!([again[0].1, again[1].1], [4, 5], "{fault:?}");
+            assert!(again[0].0 < 20_000, "{fault:?}: {again:?}");
+        }
+    }
+
+    #[test]
+    fn a_rescan_that_is_due_while_openrgb_is_away_waits_for_it() {
+        let away: Event = (8_000, |stage| stage.server.go_away());
+        let back: Event = (20_500, |stage| {
+            stage.server.come_back(list(&[(1, "One"), (2, "Two")]));
+        });
+        let events = [(6_000, sleep as fn(&mut Stage)), away, back];
+        let (_, stage, _) = play(&[50.0; 40], Fault::None, &events);
+        // It tries again every 5 seconds from when it lost OpenRGB, and asks in the same turn.
+        assert_eq!(stage.rescans, [23_200], "{:?}", stage.said);
+        let again = [3, 4].map(|id| (24_400, id, BUSY));
+        assert_eq!(set_ups(&stage.sent[12..16]), again);
+        assert_eq!(stage.said[1..], [ASKED, "OpenRGB is back."]);
+    }
+
+    #[test]
+    fn stopping_during_a_rescan_leaves_the_devices_blue_in_the_usual_time() {
+        fn find(stage: &mut Stage) {
+            let known = list(&[(4, "One"), (5, "Two"), (6, "Other")]);
+            stage.server.set_devices(known);
+        }
+        let stop: fn(&mut Stage) = |stage| stage.stop.store(true, Ordering::SeqCst);
+        // It's asked at 12 seconds. The list then never stays the same for a second.
+        let finds = [12_800, 13_600, 14_400, 15_200].map(|at| (at, find as fn(&mut Stage)));
+        let slept: Event = (2_000, sleep);
+        for (at, last) in [(12_000, 13_200), (13_400, 14_600)] {
+            let events = [[slept, (at, stop)].as_slice(), &finds].concat();
+            let (_, stage, _) = play(&[50.0; 30], Fault::None, &events);
+            let blue = [4, 5].map(|id| (last, id, IDLE));
+            assert_eq!(set_ups(&stage.sent[12..16]), blue, "{at}");
+            assert_eq!(stage.sent[16..], blue, "{at}");
+            assert_eq!(stage.said, [ASKED], "{at}");
+        }
+
+        // One that comes due while it waits for a changed list isn't asked for.
+        let change: Event = (11_400, |stage| {
+            stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
+            stage.stop.store(true, Ordering::SeqCst);
+        });
+        let (_, stage, _) = play(&[50.0; 30], Fault::None, &[slept, change]);
+        // Its blue is sent after the rescan would have been.
+        assert_eq!((stage.sent[12].0, stage.rescans), (12_400, vec![]));
     }
 
     #[test]
@@ -2066,9 +2215,10 @@ mod tests {
         let plan = |found: &[_]| Plan::laid_out(parts, None, found).unwrap();
         let (ended, stage, counts) = play_plan(known.to_vec(), plan, loads, fault, events, true);
         assert_eq!(ended, Ok(()));
-        // Nothing goes to a device that the layout doesn't name.
+        // Nothing goes to a device that the layout doesn't name, which is the third in each list.
+        // A rescan gives the three the next IDs.
         let mut ids = stage.sent.iter().map(|sent| sent.1);
-        assert!(ids.all(|id| [1, 2].contains(&id)), "{:?}", stage.sent);
+        assert!(ids.all(|id| id % 3 != 0), "{:?}", stage.sent);
         (stage, counts)
     }
 
@@ -2108,6 +2258,18 @@ mod tests {
         let expected = "Colour updates sent:\n  4  RAM (0x19)\n  4  RAM (bus 2, 0x1a)\n";
         assert_eq!(counts, expected);
         assert!(stage.said.is_empty(), "{:?}", stage.said);
+    }
+
+    #[test]
+    fn a_layout_gets_a_rescan_after_a_sleep_too() {
+        let (stage, _) = play_layout(&pair(), &[50.0; 40], Fault::None, &[(6_000, sleep)]);
+        assert_eq!(stage.rescans, [16_000]);
+        // The low device is red and the high one blue, whatever their new IDs are.
+        for (id, colour) in [(4, FULL), (5, IDLE)] {
+            let sent = leds_to(&stage, id);
+            let expected = [17_200, 18_200].map(|at| (at, vec![colour; 2]));
+            assert_eq!(sent[..2], expected, "{id}");
+        }
     }
 
     #[test]

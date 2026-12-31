@@ -50,6 +50,7 @@ enum Request {
     DeviceDetails = 1,
     ProtocolVersion = 40,
     ClientName = 50,
+    Rescan = 140,
     SetColours = 1050,
     ChooseLedMode = 1100,
 }
@@ -151,7 +152,8 @@ impl Connection {
         self.stop = stop;
     }
 
-    /// When OpenRGB answered the last change to any device, or the client gave up on an answer.
+    /// When OpenRGB answered the last change to any device, or the client gave up on an answer. A
+    /// rescan counts from when it was sent.
     pub(crate) fn last_change(&self) -> Option<Instant> {
         self.changed_at
             .values()
@@ -273,6 +275,22 @@ impl Connection {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Asks OpenRGB to detect its devices again, once [`CHANGE_GAP`] has passed since the last
+    /// change to any of them, because detecting a device can write to it.
+    ///
+    /// This doesn't wait for the answer. OpenRGB answers once it has let go of every device, which
+    /// can be slow, and that says nothing about what it finds. The IDs are no use from then on.
+    pub(crate) fn rescan(&mut self) -> Result<(), Error> {
+        let gap = self.last_change().map_or(Duration::ZERO, |last| {
+            CHANGE_GAP.saturating_sub(last.elapsed())
+        });
+        self.read_for(gap)?;
+        let sent = self.send(Request::Rescan, 0, &[]);
+        self.changed_before = Some(Instant::now());
+        self.list.stale = true;
+        sent
     }
 
     /// Reads what OpenRGB sends for at least `time`, so it never has to wait for this client.

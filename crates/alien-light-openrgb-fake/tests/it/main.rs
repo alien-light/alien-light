@@ -50,13 +50,13 @@ fn check_rejected(kind: u32, payload: &[u8], reason: &str) {
 }
 
 #[test]
-fn a_message_outside_the_six_fails_the_test() {
-    // Rescan, resize a zone, set one zone or LED, set a mode, and save a mode.
-    for kind in [140, 1000, 1051, 1052, 1101, 1102] {
+fn a_message_outside_the_seven_fails_the_test() {
+    // Resize a zone, set one zone or LED, set a mode, and save a mode.
+    for kind in [1000, 1051, 1052, 1101, 1102] {
         check_rejected(
             kind,
             &[],
-            &format!("message {kind}, which isn't one of the six"),
+            &format!("message {kind}, which isn't one of the seven"),
         );
     }
 }
@@ -81,6 +81,25 @@ fn colours_that_openrgb_would_misread_fail_the_test() {
         check_rejected(1050, &payload, reason);
     }
     check_rejected(1100, &[0], "the choice of a mode has no data");
+    check_rejected(140, &[0], "the request for a rescan has no data");
+}
+
+#[test]
+fn a_rescan_empties_the_list_before_its_answer_and_gives_each_device_a_new_id() {
+    let changed = message(0, 100, &[]);
+    let expected = [
+        changed.clone(),
+        message(0, 10, &[140, 0, 0, 0, 0, 0, 0, 0]),
+        changed.repeat(2),
+    ];
+    assert_eq!(exchange(140, &[]), expected.concat());
+
+    // The highest ID was 12.
+    let both = [message(0, 140, &[]), message(0, 0, &[])].concat();
+    let list = message(0, 0, &[2, 0, 0, 0, 13, 0, 0, 0, 14, 0, 0, 0]);
+    let answer = send(&both);
+    let listed = answer.windows(list.len()).any(|part| part == list);
+    assert!(listed, "{answer:?}");
 }
 
 #[test]

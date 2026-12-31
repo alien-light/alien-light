@@ -12,7 +12,7 @@ use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices
 use crate::{
     alien_light,
     check::{in_file, layout, point},
-    ended, wait_until, wait_until_says,
+    ended, first_lines, wait_until, wait_until_says,
 };
 
 #[cfg(unix)]
@@ -203,6 +203,39 @@ fn a_dry_run_cannot_name_a_device() {
     let output = ended(run(&server, &["Fan Hub"]).arg("--dry-run"));
     assert_eq!(output.status.code(), Some(2));
     assert!(server.changes().is_empty(), "{:?}", server.changes());
+}
+
+#[test]
+fn no_command_asks_for_a_rescan_when_it_starts() {
+    let file = layout(&[point("a", "Fan Hub", "Inner ring", "[0, 3]")]);
+    in_file("rescan", file, |file| {
+        let file = file.to_str().unwrap();
+        for (line, follows_load) in [
+            ("devices", false),
+            ("check FILE", false),
+            ("run --dry-run", false),
+            ("run --dry-run --layout FILE", false),
+            ("run --device NAME", true),
+            ("run --layout FILE", true),
+            ("identify --device NAME --zone ZONE --leds 0", true),
+        ] {
+            let server = FakeServer::start(sample_devices(), Fault::None);
+            let mut command = alien_light();
+            command.args(line.split(' ').map(|word| match word {
+                "FILE" => file,
+                "NAME" => "Fan Hub",
+                "ZONE" => "Inner ring",
+                word => word,
+            }));
+            command.args(["--port", &server.port().to_string()]);
+            if follows_load {
+                follows(&server, command.spawn().unwrap());
+            } else {
+                first_lines(&mut command, 1);
+            }
+            assert_eq!(server.rescans(), [], "{line}");
+        }
+    });
 }
 
 /// Sends a signal, and returns what the program did about it. This uses the `kill` program, because

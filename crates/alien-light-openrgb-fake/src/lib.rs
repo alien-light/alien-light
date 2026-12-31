@@ -1,8 +1,8 @@
 //! A fake OpenRGB server, which keeps tests away from real lights.
 //!
-//! It listens on this computer, at a free port the system picks. It answers the six messages
-//! Alien Light sends as OpenRGB 1.1 does, and fails the test if it gets any other. It records the
-//! two that change a device, and checks what's in them.
+//! It listens on this computer, at a free port the system picks. It answers the seven
+//! messages Alien Light sends as OpenRGB 1.1 does, and fails the test if it gets any other. It
+//! records the two that change a device, and checks what's in them. It records each rescan too.
 
 mod device;
 
@@ -46,6 +46,8 @@ pub enum Fault {
     Unasked(u32, Vec<u8>),
     /// The list changes before it deals with this message, so it says that and nothing else.
     Dropped(u32),
+    /// It does nothing about this message, and never says so, but answers the ones after it.
+    Ignored(u32),
     /// It acknowledges message `kind` for this device with a status that isn't success.
     Refused { device: u32, kind: u32, status: u32 },
 }
@@ -92,6 +94,8 @@ struct State {
     /// The devices whose per-LED mode was chosen since OpenRGB last started.
     chosen: BTreeSet<u32>,
     changes: Vec<Change>,
+    /// When each request to detect the devices again arrived.
+    rescans: Vec<Instant>,
 }
 
 /// Holds the state, even after a failed check, whose panic the server passes on when it's dropped.
@@ -151,6 +155,7 @@ impl FakeServer {
             client: None,
             chosen: BTreeSet::new(),
             changes: Vec::new(),
+            rescans: Vec::new(),
         }));
         let shared = Arc::clone(&state);
         let thread = thread::spawn(move || {
@@ -178,6 +183,13 @@ impl FakeServer {
     #[must_use]
     pub fn changes(&self) -> Vec<Change> {
         lock(&self.state).changes.clone()
+    }
+
+    /// Returns when each request to detect the devices again arrived, even if it was refused. By
+    /// then, the answer has been sent.
+    #[must_use]
+    pub fn rescans(&self) -> Vec<Instant> {
+        lock(&self.state).rescans.clone()
     }
 
     /// Returns how many times a client has connected, even if it was turned away.
@@ -272,6 +284,7 @@ fn serve(mut stream: TcpStream, shared: &Mutex<State>) {
                 answering = false;
                 continue;
             }
+            Fault::Ignored(ignored) if ignored == kind => continue,
             Fault::Slow(wait) => thread::sleep(wait),
             Fault::Raw(raw, bytes) if raw == kind => {
                 answering = false;
@@ -321,6 +334,7 @@ fn answer(device: u32, kind: u32, payload: &[u8], state: &mut State) -> Vec<u8> 
         Fault::Version(version) => version,
         _ => PROTOCOL_VERSION,
     };
+    let mut found = 0;
     let mut answer = match kind {
         40 => {
             assert_eq!(
@@ -363,8 +377,19 @@ fn answer(device: u32, kind: u32, payload: &[u8], state: &mut State) -> Vec<u8> 
                 .map(|known| message(device, 1, &describe(known)))
                 .unwrap_or_default()
         }
+        140 => {
+            assert!(payload.is_empty(), "the request for a rescan has no data");
+            state.rescans.push(Instant::now());
+            match state.fault {
+                Fault::Refused { kind: 140, .. } | Fault::Ignored(140) => Vec::new(),
+                _ => {
+                    found = detect(&mut state.devices);
+                    message(0, 100, &[])
+                }
+            }
+        }
         1050 | 1100 => change(device, kind, payload, state),
-        _ => panic!("the fake server got message {kind}, which isn't one of the six it allows"),
+        _ => panic!("the fake server got message {kind}, which isn't one of the seven it allows"),
     };
     if version >= 6 {
         // OpenRGB 1.1 reports success even when it's asked for the details of a device that's gone.
@@ -379,7 +404,19 @@ fn answer(device: u32, kind: u32, payload: &[u8], state: &mut State) -> Vec<u8> 
         let acknowledged = [kind.to_le_bytes(), status.to_le_bytes()].concat();
         answer.extend(message(device, 10, &acknowledged));
     }
+    // OpenRGB empties its list before it answers a rescan, then says so for each device it finds.
+    answer.extend(message(0, 100, &[]).repeat(found));
     answer
+}
+
+/// Finds every device again, and returns how many there are. Each gets an ID that no device has
+/// had, as OpenRGB gives them, so it isn't in its per-LED mode.
+fn detect(devices: &mut [Device]) -> usize {
+    let last = devices.iter().map(|device| device.id).max();
+    for (id, device) in (last.unwrap_or_default() + 1..).zip(devices.iter_mut()) {
+        device.id = id;
+    }
+    devices.len()
 }
 
 /// Checks and records a message that changes a device, and returns what OpenRGB tells every client

@@ -7,7 +7,7 @@ These instructions are for any reviewer of a change here: Greptile, CodeRabbit, 
 Reserve Important for these. Everything else is a Nit at most.
 
 - **A bug.** Give the input or state that fails, and what happens.
-- **A risk to hardware.** A test or default that could reach real lights, a driver that probes for devices or accepts a model it doesn't name, a write to a device's saved memory or firmware, or a command outside the driver's list.
+- **A risk to hardware.** A test or default that could reach real lights, a driver that probes for devices or accepts a model it doesn't name, a rescan by OpenRGB other than the one that [AGENTS.md](AGENTS.md#hardware) allows after a sleep, a write to a device's saved memory or firmware, or a command outside the driver's list.
 - **Untrusted input.** A length, count, or index from OpenRGB, a device, or a file that's used before it's checked.
 - **A privacy break.** Personal data in a log, or a network request the user hasn't turned on.
 - **A licence break.** A dependency or copied code that doesn't fit GPL-3.0-or-later, or ported code without its notice and source.

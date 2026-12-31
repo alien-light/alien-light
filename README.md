@@ -52,6 +52,8 @@ alien-light run --layout pc-layout.toml --simulate-load rise
 
 You can start OpenRGB and `alien-light run` in either order. With `--device` or `--layout`, it waits up to 30 seconds for OpenRGB to find the devices, and `--wait` changes that, from 0 to 600 seconds.
 
+After the PC sleeps, `alien-light run` sets the devices up again at once. 10 seconds later, it asks OpenRGB to look for devices again, as Rescan Devices does in OpenRGB, because some lights work again only after that. They can show another effect for a few seconds, and then they follow the load again.
+
 Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and lists any it couldn't. Then it lists how many colour updates each device got. A device doesn't go back to the effect it had before.
 
 It's been tried on Linux with real devices, but not on Windows. For an AI agent, `alien-light --skill` prints a manual.

@@ -257,6 +257,28 @@ fn the_gap_starts_when_a_slow_openrgb_answers() {
 }
 
 #[test]
+fn the_gap_holds_on_both_sides_of_a_rescan() {
+    // The IDs may be old after a rescan, even if OpenRGB never does it.
+    for fault in [Fault::None, Fault::Ignored(140)] {
+        let server = FakeServer::start(sample_devices(), fault);
+        let (mut client, devices) = connect(&server);
+        client.choose_led_mode(&devices[0]).unwrap();
+        client.rescan().unwrap();
+        let error = client.set_colour(&devices[0], RED).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ListChanged);
+        // The answer to the rescan comes before the list, and isn't taken for the list's.
+        let devices = client.devices().unwrap();
+        client.choose_led_mode(&devices[0]).unwrap();
+
+        let (changes, rescans) = (server.changes(), server.rescans());
+        assert_eq!((changes.len(), rescans.len()), (2, 1));
+        for gap in [rescans[0] - changes[0].at, changes[1].at - rescans[0]] {
+            assert!(gap >= GAP, "{gap:?}");
+        }
+    }
+}
+
+#[test]
 fn a_change_after_a_long_quiet_time_gets_its_whole_time_limit() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let (mut client, devices) = connect(&server);
