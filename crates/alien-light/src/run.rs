@@ -791,7 +791,8 @@ impl<O: Outside> Run<O> {
     }
 
     /// Waits for the next turn. If the PC slept, the devices are due to be set up again now, and
-    /// again after the rescan that's due after [`AWAKE`].
+    /// again after the rescan that's due after [`AWAKE`]. That's never asked for once someone has
+    /// stopped the program.
     fn pause(&mut self) -> Result<(), Error> {
         let client = (self.link != Link::Lost).then_some(&mut self.client);
         let paused = self.outside.pause(client);
@@ -805,7 +806,7 @@ impl<O: Outside> Run<O> {
         }
         self.recover(paused)?;
         let due = self.awake_at.is_some_and(|at| at <= now);
-        if due && self.link != Link::Lost && !self.leaving {
+        if due && self.link != Link::Lost && !self.stop.load(Ordering::SeqCst) {
             return self.rescan();
         }
         Ok(())
@@ -1963,7 +1964,7 @@ mod tests {
         // It's asked at 12 seconds. The list then never stays the same for a second.
         let finds = [12_800, 13_600, 14_400, 15_200].map(|at| (at, find as fn(&mut Stage)));
         let slept: Event = (2_000, sleep);
-        for (at, last) in [(12_000, 13_200), (13_400, 14_600)] {
+        for (at, last) in [(12_200, 13_400), (13_400, 14_600)] {
             let events = [[slept, (at, stop)].as_slice(), &finds].concat();
             let (_, stage, _) = play(&[50.0; 30], Fault::None, &events);
             let blue = [4, 5].map(|id| (last, id, IDLE));
@@ -1988,6 +1989,17 @@ mod tests {
         let (_, stage, _) = play(&[50.0; 30], Fault::None, &[slept, change]);
         // Its blue is sent after the rescan would have been.
         assert_eq!((stage.sent[12].0, stage.rescans), (12_400, vec![]));
+    }
+
+    #[test]
+    fn no_rescan_is_asked_for_once_ctrl_c_is_pressed() {
+        // It's pressed in the same pause that the rescan falls due.
+        let stop: Event = (12_000, |stage| stage.stop.store(true, Ordering::SeqCst));
+        let (ended, stage, _) = play(&[50.0; 30], Fault::None, &[(2_000, sleep), stop]);
+        assert_eq!(stage.rescans, [0; 0]);
+        // So the devices keep their IDs, and get both blues at once.
+        assert_eq!(stage.sent[12..], [1, 2, 1, 2].map(|id| (12_000, id, IDLE)));
+        assert_eq!((ended, stage.said), (Ok(()), vec![]));
     }
 
     #[test]
