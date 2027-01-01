@@ -19,6 +19,7 @@ mod devices;
 mod identify;
 mod layout;
 mod load;
+mod lock;
 mod meter;
 mod readings;
 mod run;
@@ -106,6 +107,8 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
             let wait = *arguments
                 .get_one("wait")
                 .context("--wait should have a default")?;
+            // It's held until this returns, which is after the lights turn blue.
+            let _lock = lock::take(*port)?;
             if let Some(file) = layout {
                 return printed(run::climb(*port, wait, file, sweep, simulated, out)?);
             }
@@ -127,6 +130,8 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
                     .get_one("leds")
                     .context("--leds should be required")?,
             };
+            // As for `run`, above.
+            let _lock = lock::take(*port)?;
             return identify::run(*port, &target, io::stdout().lock());
         }
         _ => bail!("this command isn't built yet"),

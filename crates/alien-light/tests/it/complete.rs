@@ -44,7 +44,7 @@ fn offered_at(shell: &str, words: &[&str], index: Option<usize>) -> Vec<String> 
     values.collect()
 }
 
-fn offered(shell: &str, words: &[&str]) -> Vec<String> {
+pub(crate) fn offered(shell: &str, words: &[&str]) -> Vec<String> {
     offered_at(shell, words, None)
 }
 
