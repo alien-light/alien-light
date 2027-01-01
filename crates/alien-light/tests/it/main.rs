@@ -8,6 +8,7 @@ mod identify;
 mod listing;
 mod load;
 mod manual;
+mod one_copy;
 mod readings;
 mod run;
 
@@ -21,8 +22,11 @@ use std::{
 
 use alien_light_openrgb_fake::{Device, FakeServer, Fault};
 
+/// The program. Its lock files go in a folder for these tests, never the user's own.
 fn alien_light() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_alien-light"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_alien-light"));
+    command.env(one_copy::FOLDER, one_copy::folder("locks", 0o700));
+    command
 }
 
 /// The command `alien-light devices`. It always names a port, so no test reaches a real OpenRGB.

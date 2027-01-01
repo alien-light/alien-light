@@ -10,7 +10,7 @@ use crate::{
     ended, first_lines, wait_until,
 };
 
-const NOTE: &str = "Alien Light is following a simulated load, not this PC's. To follow this PC's, \
+pub(crate) const NOTE: &str = "Alien Light is following a simulated load, not this PC's. To follow this PC's, \
                     leave out `--simulate-load`.\n";
 const BLUE: [u8; 3] = [0x2a, 0x5c, 0xff];
 const PURPLE: [u8; 3] = [0xa0, 0x20, 0xff];
