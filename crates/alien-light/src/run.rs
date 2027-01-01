@@ -2150,12 +2150,14 @@ mod tests {
     #[test]
     fn each_sleep_gets_its_own_rescan_unless_the_next_comes_first() {
         for (sleeps, rescans) in [
-            ([6_000, 20_000], &[16_000, 30_000][..]),
+            // The rescans are far enough apart for a loss to be shown, and neither is one.
+            ([6_000, 40_000], &[16_000, 50_000][..]),
             ([6_000, 9_000], &[19_000]),
         ] {
             let events = sleeps.map(|at| (at, sleep as fn(&mut Stage)));
-            let (_, stage, _) = play(&[50.0; 45], Fault::None, &events);
+            let (_, stage, _) = play(&[50.0; 60], Fault::None, &events);
             assert_eq!(stage.rescans, rescans, "{sleeps:?}");
+            assert_eq!(stage.notified, [], "{sleeps:?}");
         }
     }
 

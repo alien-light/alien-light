@@ -12,7 +12,7 @@ pub(crate) const LOST: Duration = Duration::from_secs(30);
 
 pub(crate) const GONE: &str = "OpenRGB has been gone for 30 seconds, so the lights aren't following \
                                the load. Check that it's running and its server is on.";
-pub(crate) const BACK: &str = "OpenRGB is back, and the lights are following the load again.";
+pub(crate) const BACK: &str = "OpenRGB is back.";
 
 /// Something that's shown once if it goes on for too long.
 pub(crate) struct Overdue {
