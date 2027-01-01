@@ -159,12 +159,15 @@ fn the_lock_lasts_until_the_lights_are_blue() {
     for first in [RUN, IDENTIFY] {
         let server = FakeServer::start(sample_devices(), Fault::None);
         let mut child = lit(&server, &mut copy(&server, first));
-        let lit = server.changes().len();
         // The program sends blue twice, and waits this long for each answer.
         server.set_fault(Fault::Slow(std::time::Duration::from_millis(900)));
         let sent = Command::new("kill").arg(child.id().to_string()).status();
         assert!(sent.unwrap().success());
-        wait_until(&mut child, || server.changes().len() > lit);
+        // `identify` has already made one LED blue, so this looks at all of them.
+        wait_until(&mut child, || {
+            let colours = server.changes().pop().and_then(|change| change.colours);
+            colours.is_some_and(|leds| leds.iter().all(|led| *led == [0x2a, 0x5c, 0xff]))
+        });
         refused(&server, IDENTIFY);
         kill(child);
     }
@@ -172,14 +175,16 @@ fn the_lock_lasts_until_the_lights_are_blue() {
 
 #[test]
 fn without_a_usable_folder_it_says_so_in_one_line_and_lights_the_leds() {
+    let unset = format!("the folder that {FOLDER} names: it isn't set to a full path");
+    let shared = format!("the folder that {FOLDER} names: other users can write to it");
     let mut cases = vec![
         // This is the same as no variable.
-        (PathBuf::new(), "it isn't set to a full path"),
-        (PathBuf::from("target"), "it isn't set to a full path"),
+        (PathBuf::new(), unset.as_str()),
+        (PathBuf::from("target"), &unset),
         (folder("no-locks", 0o700).join("missing"), "(os error "),
     ];
     if cfg!(unix) {
-        cases.push((folder("shared", 0o1777), "other users can write to it"));
+        cases.push((folder("shared", 0o1777), &shared));
     }
     for (folder, reason) in cases {
         for arguments in [RUN, IDENTIFY] {
@@ -191,4 +196,22 @@ fn without_a_usable_folder_it_says_so_in_one_line_and_lights_the_leds() {
             assert_eq!(errors.lines().count(), 1, "{errors}");
         }
     }
+}
+
+#[test]
+fn with_an_unusable_lock_file_it_names_the_file_and_lights_the_leds() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let folder = folder("unusable", 0o700);
+    let file = folder.join(format!("alien-light-{}.lock", server.port()));
+    // Nobody can open a folder as a file, but root can open a file whatever its mode is.
+    fs::create_dir_all(&file).unwrap();
+    let errors = kill(lit(&server, copy(&server, IDENTIFY).env(FOLDER, &folder)));
+    let expected = format!(
+        "Alien Light can't tell whether another copy is running, so check that none is. It can't \
+         use its lock file, {}: ",
+        file.display()
+    );
+    assert!(errors.starts_with(&expected), "{errors}");
+    assert!(errors.contains("(os error "), "{errors}");
+    assert_eq!(errors.lines().count(), 1, "{errors}");
 }

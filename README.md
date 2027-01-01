@@ -54,7 +54,7 @@ You can start OpenRGB and `alien-light run` in either order. With `--device` or 
 
 After the PC sleeps, `alien-light run` sets the devices up again at once. 10 seconds later, it asks OpenRGB to look for devices again, as Rescan Devices does in OpenRGB, because some lights work again only after that. They can show another effect for a few seconds, and then they follow the load again.
 
-Only one `alien-light run` or `identify` works at a time, so two can't send different colours to the same lights. A second one changes nothing, says that another copy is running, and ends. If you run OpenRGB on two ports, each port can have one.
+Only one `alien-light run` or `identify` works at a time, so two can't send different colours to the same lights. A second one changes nothing, says that another copy is running, and ends. If you run OpenRGB on two ports, each port can have one. This covers only your own copies: one that another user runs, or that you run with `sudo` on Linux, isn't stopped.
 
 Press Ctrl+C to stop. The program tries to turn each device it changed blue, the idle colour, and lists any it couldn't. Then it lists how many colour updates each device got. A device doesn't go back to the effect it had before.
 

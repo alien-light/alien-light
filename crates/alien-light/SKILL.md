@@ -43,7 +43,9 @@ If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices
 
 `alien-light run` and `identify` hold a lock for their port until they end, including while `run` waits for OpenRGB. A second one on that port sends nothing, says on stderr that another copy is running, and exits with 1. Ask the person to press Ctrl+C where the other one is running, then start yours again. Don't end the other one by force, or use another port to get around it. `alien-light run --dry-run` and the other commands never take the lock.
 
-The system lets go of the lock when the program ends, even if it crashes. So there's nothing to clean up, and the lock file has to stay where it is. It's `alien-light-<port>.lock`, in the folder that `XDG_RUNTIME_DIR` names on Linux, or `LOCALAPPDATA` on Windows. If that folder can't be used, it says so in one line on stderr and carries on without the lock. Then make sure yourself that no other copy is running.
+The lock covers one user. A copy that another user runs, or that's run with `sudo` on Linux, isn't stopped, so never use `sudo` or another user to get around it.
+
+The system lets go of the lock when the program ends, even if it crashes. So there's nothing to clean up, and the lock file has to stay where it is. It's `alien-light-<port>.lock`, in the folder that `XDG_RUNTIME_DIR` names on Linux, or `LOCALAPPDATA` on Windows. If the folder or the file can't be used, it says which in one line on stderr and carries on without the lock. Then make sure yourself that no other copy is running.
 
 ## What `run` does by itself
 
