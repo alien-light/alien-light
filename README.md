@@ -1,6 +1,6 @@
 # Alien Light
 
-Alien Light makes a PC's lighting follow what the PC is doing. One engine works out the colour at each point of a 3D scene, and sends it to the lights through [OpenRGB](https://openrgb.org). The first light source is how hard the PC is working, from blue when it's idle to red at full load. The next is the monitor's picture.
+Alien Light controls a PC's lights. One engine works out the colour at each point of a 3D scene, and sends it to the lights through [OpenRGB](https://openrgb.org). For now, the colours come from the PC's load, which is how hard it's working, from blue when it's idle to red at full load. The next light source is the monitor's picture.
 
 It's in early development, and there's no release yet, but you can [build it and run it](#run-it). [roadmap.yaml](roadmap.yaml) says what's done and what's planned. It's built with the help of [Awesome Humans](https://awesome-humans.net) and an [Australian Cattle Dog](https://heelr.dev).
 
@@ -38,7 +38,7 @@ alien-light run --layout pc-layout.toml --simulate-load rise
 1. `alien-light devices` lists the devices OpenRGB has found.
 2. `alien-light load` shows how hard the PC is working, and the colour that gives.
 3. `alien-light run --dry-run` prints each colour it would send, until you press Ctrl+C.
-4. `alien-light run` with `--device` makes a device follow the load. Write its name exactly as it's listed, and repeat `--device` for more.
+4. `alien-light run` with `--device` controls a device. Write its name exactly as it's listed, and repeat `--device` for more.
 5. `identify` lights only the LEDs you choose, so you can see where they are. They run from blue at the first to red at the last, and the rest of that device goes dark. Count the LEDs from 0 in the zone. If two devices share a name, add `--location` with a piece of the location that only one of them has.
 6. `check` says what's wrong with a layout, or that it's fine. A layout is a file that says where your LEDs are. It can describe any space, though a PC is what Alien Light works with today. Copy [docs/example-layout.toml](docs/example-layout.toml) to start your own, because it explains each field.
 7. `alien-light run` with `--layout` and `--dry-run` prints the colours as the load climbs from the lowest LEDs to the highest. Below each update, it lists the parts that changed, with the colours of their lowest and highest LEDs. With `--sweep`, they're the first and last LEDs along the path instead.
@@ -60,7 +60,7 @@ alien-light run --layout pc-layout.toml --wait forever --notify
 
 To have that start by itself at each login, see [Start at login](#start-at-login).
 
-After the PC sleeps, `alien-light run` sets the devices up again at once. 10 seconds later, it asks OpenRGB to look for devices again, as Rescan Devices does in OpenRGB, because some lights work again only after that. They can show another effect for a few seconds, and then they follow the load again.
+After the PC sleeps, `alien-light run` sets the devices up again at once. 10 seconds later, it asks OpenRGB to look for devices again, as Rescan Devices does in OpenRGB, because some lights work again only after that. They can show another effect for a few seconds, and then Alien Light controls them again.
 
 Only one `alien-light run` or `identify` works at a time, so two can't send different colours to the same lights. A second one changes nothing, says that another copy is running, and ends. If you run OpenRGB on two ports, each port can have one. This covers only your own copies: one that another user runs, or that you run with `sudo` on Linux, isn't stopped.
 
@@ -72,7 +72,7 @@ Tab can complete the commands, the options, and your devices' names: [docs/tab-c
 
 ### Start at login
 
-On Linux with systemd, `autostart` makes the lights follow the load after each login, with no terminal open:
+On Linux with systemd, `autostart` makes Alien Light control the lights after each login, with no terminal open:
 
 ```sh
 alien-light autostart on --layout pc-layout.toml --sweep y

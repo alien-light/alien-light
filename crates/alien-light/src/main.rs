@@ -1,6 +1,6 @@
-//! The `alien-light` program, which shows what Alien Light can see from a terminal, makes the
-//! devices you name or lay out follow the load, lights chosen LEDs so you can see where they are,
-//! and checks a layout, which is a file that says where they are.
+//! The `alien-light` program, which shows what Alien Light can see from a terminal, controls the
+//! devices you name or lay out, lights chosen LEDs so you can see where they are, and checks a
+//! layout, which is a file that says where they are.
 //!
 //! The names it prints come from outside, so it treats them as untrusted.
 #![warn(
@@ -272,7 +272,7 @@ fn cli() -> Command {
         );
     let lights = ArgGroup::new("lights").args(["device", "layout"]);
     let run = Command::new("run")
-        .about("Make the devices you name, or the ones in a layout, follow the load until you press Ctrl+C")
+        .about("Control the devices you name, or the ones in a layout, until you press Ctrl+C")
         .args(lights_options())
         .args([wait, notify, dry_run])
         .group(lights.clone());
@@ -283,7 +283,7 @@ fn cli() -> Command {
     let off = Command::new("off").about("Stop it, and don't start it at login any more");
     let status = Command::new("status").about("Say whether it's on and running, and how");
     let autostart = Command::new("autostart")
-        .about("Make the lights follow the load after each login, with no terminal open")
+        .about("Control the lights after each login, with no terminal open")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommands([on, off, status]);
@@ -330,7 +330,7 @@ fn cli() -> Command {
     // `subcommand_required` would reject `--skill` by itself. Without arguments, it's still the
     // help that shows.
     Command::new("alien-light")
-        .about("Makes a PC's lighting follow what the PC is doing")
+        .about("Controls a PC's lights through OpenRGB")
         .arg(skill)
         .args_conflicts_with_subcommands(true)
         .arg_required_else_help(true)

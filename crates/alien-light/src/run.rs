@@ -1,6 +1,6 @@
-//! `alien-light run`, which makes devices follow the load through OpenRGB. With `--device`, each
-//! one shows one colour. With `--layout`, the load climbs from the lowest LEDs to the highest,
-//! and `--sweep` makes it run along both of those levels too.
+//! `alien-light run`, which controls devices through OpenRGB. For now, their colours come from the
+//! load. With `--device`, each one shows one colour. With `--layout`, the load climbs from the
+//! lowest LEDs to the highest, and `--sweep` makes it run along both of those levels too.
 //!
 //! It changes only the devices named, and leaves them in the idle colour when it stops. Once it
 //! has started, it carries on through a restart of OpenRGB, a changed list, and the PC sleeping.
@@ -29,7 +29,7 @@ use crate::{
     devices::{NONE_FOUND, PATIENCE, advice, explain},
     layout::{self, Part},
     load::UPDATES_PER_READING,
-    notices::{self, Overdue},
+    notices::{self, Notice, Overdue},
     notify::Notifier,
     readings::{self, SimulatedLoad},
     sleep::Stopwatch,
@@ -401,7 +401,7 @@ trait Outside {
     fn pause(&mut self, client: Option<&mut Client>) -> Result<(), Error>;
     fn say(&mut self, news: &str);
     /// Shows a desktop notification, if they're wanted. It never waits for it.
-    fn notify(&mut self, text: &str);
+    fn notify(&mut self, notice: &Notice);
 }
 
 /// The real time since the start, standard error, and the desktop.
@@ -436,8 +436,8 @@ impl Outside for Terminal {
         let _ = writeln!(io::stderr(), "{news}");
     }
 
-    fn notify(&mut self, text: &str) {
-        self.notifier.show(text);
+    fn notify(&mut self, notice: &Notice) {
+        self.notifier.show(notice);
     }
 }
 
@@ -788,7 +788,7 @@ impl<O: Outside> Run<O> {
         if mem::replace(&mut self.said, Link::Ready) == Link::Lost {
             self.outside.say("OpenRGB is back.");
             if self.lost.end() {
-                self.notify(notices::BACK);
+                self.notify(&notices::back());
             }
         }
         Ok(())
@@ -828,16 +828,16 @@ impl<O: Outside> Run<O> {
         }
         // This runs after each failed try to connect, so an OpenRGB that's back never counts as lost.
         if self.link == Link::Lost && self.lost.is_due(self.outside.now()) {
-            self.notify(notices::GONE);
+            self.notify(&notices::gone());
         }
         self.forget_devices();
         Ok(())
     }
 
     /// Shows a desktop notification, unless the program is stopping.
-    fn notify(&mut self, text: &str) {
+    fn notify(&mut self, notice: &Notice) {
         if !self.stop.load(Ordering::SeqCst) {
-            self.outside.notify(text);
+            self.outside.notify(notice);
         }
     }
 
@@ -1188,7 +1188,7 @@ mod tests {
     use crate::{
         identify::ASKER,
         layout::Part,
-        notices,
+        notices::Notice,
         notify::Notifier,
         sleep::Stopwatch,
         target::{Leds, Target},
@@ -1218,7 +1218,7 @@ mod tests {
         events: Vec<Event>,
         sent: Vec<Sent>,
         said: Vec<String>,
-        /// When it asked for each notification, and its text.
+        /// When it asked for each notification, and its title and text.
         notified: Vec<(u64, String)>,
         /// What shows them, which is nothing unless a test sets its notifier.
         terminal: Terminal,
@@ -1301,10 +1301,11 @@ mod tests {
             client.map_or(Ok(()), |client| client.wait(arriving))
         }
 
-        fn notify(&mut self, text: &str) {
-            self.notified.push((self.milliseconds(), text.to_owned()));
+        fn notify(&mut self, notice: &Notice) {
+            let said = format!("{}: {}", notice.title, notice.text);
+            self.notified.push((self.milliseconds(), said));
             let started = Instant::now();
-            self.terminal.notify(text);
+            self.terminal.notify(notice);
             let took = started.elapsed();
             assert!(
                 took < Duration::from_secs(1),
@@ -1528,7 +1529,7 @@ mod tests {
         let expected =
             "Alien Light is waiting for OpenRGB to find:\n  One\n  Two\nPress Ctrl+C to stop.";
         assert_eq!(stage.said, [expected, FOUND]);
-        let late = "Still waiting for OpenRGB to find: One, Two.";
+        let late = "Waiting for devices: OpenRGB hasn't found: One, Two.";
         assert_eq!(stage.notified, [(60_000, late.to_owned())]);
     }
 
@@ -1554,7 +1555,8 @@ mod tests {
 
     #[test]
     fn a_start_shows_what_is_missing_only_after_60_seconds() {
-        let away = "Still waiting for OpenRGB. Check that it's running and its server is on.";
+        let away = "Waiting for OpenRGB: Alien Light will control your lights once its server is \
+                    on.";
         for (at, expected) in [(59_800, None), (60_000, None), (60_200, Some(away))] {
             let server = FakeServer::start(Vec::new(), Fault::None);
             let events: [Event; 2] = [(0, |stage| stage.server.go_away()), (at, back)];
@@ -1570,6 +1572,10 @@ mod tests {
         assert_eq!(stage.notified, []);
     }
 
+    const GONE: &str = "OpenRGB isn't responding: Alien Light will control your lights again when \
+                        it's back.";
+    const BACK: &str = "OpenRGB is back: Alien Light is controlling your lights again.";
+
     #[test]
     fn only_a_loss_of_30_seconds_is_shown_and_then_its_end_is_too() {
         let away: fn(&mut Stage) = |stage| stage.server.go_away();
@@ -1577,8 +1583,8 @@ mod tests {
             let (_, stage, _) = play(&[50.0; 150], Fault::None, events);
             stage.notified
         };
-        let gone = |at| (at, notices::GONE.to_owned());
-        let returned = |at| (at, notices::BACK.to_owned());
+        let gone = |at| (at, GONE.to_owned());
+        let returned = |at| (at, BACK.to_owned());
         // It's lost at 3 seconds, and tries again every 5.
         assert_eq!(shown(&[(3_000, away), (32_800, back)]), []);
         assert_eq!(shown(&[(3_000, away), (33_000, back)]), []);
@@ -1617,14 +1623,16 @@ mod tests {
         ];
         let (_, stage, _) = play(&[50.0; 60], Fault::None, &events);
         assert_eq!(stage.said.last().unwrap(), "OpenRGB is back.");
-        assert_eq!(stage.notified, [(33_000, notices::GONE.to_owned())]);
+        assert_eq!(stage.notified, [(33_000, GONE.to_owned())]);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_hung_or_missing_notifier_does_not_hold_up_the_colours() {
-        // `yes` never ends by itself.
-        let hung: Event = (0, |stage| stage.terminal.notifier = Notifier(Some("yes")));
+        let hung: Event = (0, |stage| {
+            let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hung-notify-send.sh");
+            stage.terminal.notifier = Notifier(Some(program));
+        });
         let missing: Event = (0, |stage| {
             stage.terminal.notifier = Notifier(Some("no-such"))
         });

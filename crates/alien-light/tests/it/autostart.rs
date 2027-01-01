@@ -134,13 +134,12 @@ fn on_status_and_off_work_together_and_leave_nothing_behind() {
     let program = env!("CARGO_BIN_EXE_alien-light");
     let here = home.0.display();
     fs::rename(home.0.join("pc.toml"), home.0.join("a \"b\" 5% $HOME \\")).unwrap();
-    let arguments = ["on", "--layout", "a \"b\" 5% $HOME \\", "--sweep", "-x"];
     let shown = format!(
         "Autostart is on, and its service is running.{{}}\nProgram: {program}\nOptions:\n  run\n  \
          --wait=forever\n  --notify\n  --layout={here}/a \"b\" 5% $HOME \\\n  --sweep=-x\n  \
          --port=6742\n"
     );
-    let said = home.says(&arguments);
+    let said = home.says(&["on", "--layout", "a \"b\" 5% $HOME \\", "--sweep", "-x"]);
     let end = "To turn it off, run `alien-light autostart off`.\n";
     let on = shown.replace("{}", " It starts each time you log in.");
     assert_eq!(said, on + end);
@@ -155,7 +154,7 @@ fn on_status_and_off_work_together_and_leave_nothing_behind() {
 # --sweep=-x
 # --port=6742
 [Unit]
-Description=Alien Light, which makes the lights follow the load
+Description=Alien Light, which controls the lights
 PartOf=graphical-session.target
 After=graphical-session.target
 StartLimitIntervalSec=60
@@ -175,10 +174,12 @@ WantedBy=graphical-session.target
     );
     assert_eq!(fs::read_to_string(home.service()).unwrap(), expected);
 
-    let said = home.says(&["status"]);
+    // Each command still knows a file that has the description it had before.
+    let old = expected.replace("controls the lights", "makes the lights follow the load");
+    fs::write(home.service(), &old).unwrap();
     let messages = "Last messages:\n--user --quiet --no-pager --no-hostname --lines=10 --unit \
                     alien-light.service\nIt \u{fffd}said this.\n";
-    assert_eq!(said, shown.replace("{}", "") + messages);
+    assert_eq!(home.says(&["status"]), shown.replace("{}", "") + messages);
     assert_eq!(home.asked(), [""; 0]);
 
     // A service that's running on this port holds its lock, and that's no reason to refuse.
@@ -203,12 +204,13 @@ WantedBy=graphical-session.target
     assert!(errors.contains("running on port 7001"), "{errors}");
     assert_eq!(home.asked(), [""; 0]);
 
+    fs::write(home.service(), &old).unwrap();
     let off = "Autostart is off. Alien Light has stopped, and won't start at login.\n";
     assert_eq!(home.says(&["off"]), off);
     let steps = ["stop it", "disable it", "daemon-reload", "reset-failed it"];
     assert_eq!(home.asked(), steps);
-    let left = fs::read_dir(home.service().parent().unwrap()).unwrap();
-    assert_eq!(left.count(), 0);
+    // This works only for an empty folder.
+    fs::remove_dir(home.service().parent().unwrap()).unwrap();
 
     let off = "Autostart isn't on, so nothing has changed.\n";
     assert_eq!(home.says(&["off"]), off);

@@ -275,7 +275,7 @@ fn unit(words: &[String]) -> Result<String> {
         "{MARKER}\
          # {notes}\n\
          [Unit]\n\
-         Description=Alien Light, which makes the lights follow the load\n\
+         Description=Alien Light, which controls the lights\n\
          PartOf=graphical-session.target\n\
          After=graphical-session.target\n\
          StartLimitIntervalSec=60\n\
