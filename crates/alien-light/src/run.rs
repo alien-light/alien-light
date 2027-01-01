@@ -768,9 +768,15 @@ impl<O: Outside> Run<O> {
                 // A change that timed out, while the link was ready, had all of `PATIENCE`.
                 self.slow |= kind == ErrorKind::Timeout && self.link != Link::Ready;
                 self.link = Link::Lost;
+                let why = if kind == ErrorKind::Disconnected {
+                    // The client's own text names OpenRGB again.
+                    "the connection closed early".to_owned()
+                } else {
+                    error.to_string()
+                };
                 format!(
-                    "Alien Light lost OpenRGB: {error}. Check that OpenRGB is running and its \
-                     server is on, and Alien Light connects by itself."
+                    "Alien Light lost OpenRGB: {why}. Check its server is running. Reconnecting \
+                     automatically."
                 )
             }
         };
@@ -1651,7 +1657,9 @@ mod tests {
             changed.starts_with("OpenRGB's devices changed"),
             "{changed}"
         );
-        assert!(lost.starts_with("Alien Light lost OpenRGB"), "{lost}");
+        let closed = "Alien Light lost OpenRGB: the connection closed early. Check its server is \
+                      running. Reconnecting automatically.";
+        assert_eq!(lost, closed);
         assert_eq!(back, "OpenRGB is back.");
     }
 
