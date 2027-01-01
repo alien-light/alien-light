@@ -68,8 +68,8 @@ fn lit(server: &FakeServer, command: &mut Command) -> Child {
 fn refused(server: &FakeServer, arguments: &str) {
     let output = ended(&mut copy(server, arguments));
     let expected = format!(
-        "Error: Another copy of Alien Light is already running on port {}, so nothing has \
-         changed. To stop it, press Ctrl+C where it's running. Then start this again.\n",
+        "Error: Another copy of Alien Light is already running on port {}. To stop it, press \
+         Ctrl+C where it's running.\n",
         server.port()
     );
     assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);

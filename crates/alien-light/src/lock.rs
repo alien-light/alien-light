@@ -28,8 +28,8 @@ pub(crate) fn take(port: u16) -> Result<Option<File>> {
         Ok(file) => match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
             Err(TryLockError::WouldBlock) => bail!(
-                "Another copy of Alien Light is already running on port {port}, so nothing has \
-                 changed. To stop it, press Ctrl+C where it's running. Then start this again."
+                "Another copy of Alien Light is already running on port {port}. To stop it, press \
+                 Ctrl+C where it's running."
             ),
             Err(TryLockError::Error(error)) => error,
         },
