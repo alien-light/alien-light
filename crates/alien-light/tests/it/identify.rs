@@ -4,9 +4,9 @@ use std::process::{Command, Stdio};
 
 use alien_light_openrgb_fake::{Device, FakeServer, Fault, Zone, sample_devices};
 
-use crate::alien_light;
 #[cfg(unix)]
 use crate::wait_until;
+use crate::{alien_light, ended};
 
 /// The command `alien-light identify`. It always names the fake server's port, because the
 /// program's own default could reach real devices.
@@ -85,7 +85,7 @@ fn each_mistake_changes_nothing_and_says_what_to_use() {
         if !location.is_empty() {
             arguments.extend(["--location", location]);
         }
-        let output = identify(&server, &arguments).output().unwrap();
+        let output = ended(&mut identify(&server, &arguments));
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(1), "{errors}");
         assert!(errors.starts_with(&format!("Error: {start}")), "{errors}");
@@ -111,7 +111,7 @@ fn a_range_that_makes_no_sense_is_a_usage_error() {
             "--leds",
             leds,
         ];
-        let output = identify(&server, &hub).output().unwrap();
+        let output = ended(&mut identify(&server, &hub));
         assert_eq!(output.status.code(), Some(2));
         let errors = String::from_utf8(output.stderr).unwrap();
         assert!(errors.contains(reason), "{errors}");

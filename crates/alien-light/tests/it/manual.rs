@@ -1,13 +1,13 @@
 //! What the program prints about itself, without OpenRGB.
 
-use crate::{alien_light, printed};
+use crate::{alien_light, ended, printed};
 
 #[test]
 fn skill_prints_the_manual_and_no_arguments_shows_the_help() {
-    let text = printed(alien_light().arg("--skill").output().unwrap());
+    let text = printed(ended(alien_light().arg("--skill")));
     assert_eq!(text, include_str!("../../SKILL.md"));
 
-    let output = alien_light().output().unwrap();
+    let output = ended(&mut alien_light());
     assert_eq!(output.status.code(), Some(2));
     let help = String::from_utf8(output.stderr).unwrap();
     for part in [

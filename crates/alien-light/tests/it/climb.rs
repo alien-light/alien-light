@@ -62,7 +62,7 @@ fn a_layout_cannot_go_with_a_device() {
         (&["--device", "Fan Hub"][..], "cannot be used with"),
         (&["--device", "Fan Hub", "--dry-run"], "cannot be used with"),
     ] {
-        let output = run(&server, file, extra).output().unwrap();
+        let output = ended(&mut run(&server, file, extra));
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(2), "{errors}");
         assert!(errors.contains(reason), "{errors}");
@@ -102,7 +102,7 @@ fn a_wrong_sweep_sends_nothing_and_says_why() {
         (&hub, &["--sweep", "x"], "cannot be used with"),
     ] {
         let arguments = [&["run", "--port", &port], with, sweep].concat();
-        let output = alien_light().args(arguments).output().unwrap();
+        let output = ended(alien_light().args(arguments));
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(2), "{sweep:?}: {errors}");
         assert!(errors.contains(reason), "{sweep:?}: {errors}");
@@ -128,7 +128,7 @@ fn a_mistake_stops_a_dry_run_and_reads_as_it_does_in_a_check() {
     ];
     for contents in mistakes {
         in_file("climb-mistakes", contents, |file| {
-            let found = error(run(&server, file, &["--dry-run"]).output().unwrap());
+            let found = error(ended(&mut run(&server, file, &["--dry-run"])));
             let checked = with_no_devices(|port| error(check_file(port, file)));
             // Only `check` has devices to say something about.
             let (expected, _) = checked
@@ -157,7 +157,7 @@ fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() 
     ];
     for contents in mistakes {
         in_file("climb-real-mistakes", contents, |file| {
-            let found = error(run(&server, file, &["--wait", "0"]).output().unwrap());
+            let found = error(ended(&mut run(&server, file, &["--wait", "0"])));
             assert_eq!(found, error(check_file(server.port(), file)));
         });
     }
@@ -167,7 +167,7 @@ fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() 
         let closed = with_openrgb_closed(|port| {
             let mut command = alien_light();
             command.args(["run", "--port", &port.to_string(), "--layout"]);
-            error(command.arg(file).output().unwrap())
+            error(ended(command.arg(file)))
         });
         assert_eq!(
             closed,
@@ -184,7 +184,7 @@ fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() 
     });
     let nothing = "size = [1, 1, 1]\npart = []";
     in_file("climb-no-parts", nothing, |file| {
-        let found = error(run(&server, file, &[]).output().unwrap());
+        let found = error(ended(&mut run(&server, file, &[])));
         assert!(
             found.starts_with("The layout has no parts, so nothing has changed."),
             "{found}"
@@ -197,7 +197,7 @@ fn a_mistake_or_a_missing_device_sends_nothing_and_reads_as_it_does_elsewhere() 
         let start = |port: u16, devices: [&OsStr; 2]| {
             let mut command = alien_light();
             command.args(["run", "--wait", "0", "--port", &port.to_string()]);
-            error(command.args(devices).output().unwrap())
+            error(ended(command.args(devices)))
         };
         let same = |port| {
             let by_name = start(port, ["--device".as_ref(), "Hub".as_ref()]);

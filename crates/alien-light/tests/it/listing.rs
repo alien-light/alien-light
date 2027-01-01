@@ -5,7 +5,7 @@ use std::{process::Stdio, time::Duration};
 use alien_light_openrgb_fake::{Device, FakeServer, Fault, Zone, sample_devices};
 use serde_json::{Value, json};
 
-use crate::{devices, printed, run};
+use crate::{devices, ends, printed, run};
 
 /// A name that tries to clear the screen, set the window's title, and reorder what follows.
 const HOSTILE: &str = "\u{1b}[2J\u{9b}31m\u{1b}]0;x\u{7}a\r\nb\u{7f}\u{202e}c\u{2066}d\u{2028}é";
@@ -190,6 +190,6 @@ fn a_closed_pipe_ends_quietly() {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
         drop(child.stdout.take());
-        assert_eq!(printed(child.wait_with_output().unwrap()), "");
+        assert_eq!(printed(ends(child, "have ended by itself")), "");
     }
 }

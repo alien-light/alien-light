@@ -46,7 +46,7 @@ If OpenRGB's server isn't on port 6742, add its port, as in `alien-light devices
 - If OpenRGB goes away after the start, it tries to connect again every 5 seconds.
 - If OpenRGB's list changes, it reads the list again and finds the named devices.
 - With `--layout`, it finds each device again by the names and locations in the layout. It leaves out one that's gone, no longer has the layout's LEDs, or can't be told apart from another, and carries on with the rest. It takes that one back when it fits again. If devices share a name, messages and counts add the layout's piece of the location, as in `Example Memory (address 0x19)`. They add the whole location if the layout gives no piece, or if two labels would be the same.
-- After the PC sleeps, it sets the colours again.
+- After the PC sleeps, it sets the colours again at once. 10 seconds later, it asks OpenRGB to look for devices again, and says so on stderr, because OpenRGB resets some devices only then. It asks once for each sleep, and sets the colours again whatever OpenRGB does. If OpenRGB is away then, it asks once it's back. During the rescan, it can say that a device has gone missing, and that it's back a few seconds later.
 
 It says on stderr when it loses OpenRGB, leaves a device out, or can't read a GPU, and carries on. Don't start it again for losing OpenRGB or a device.
 

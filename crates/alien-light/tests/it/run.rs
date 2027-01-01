@@ -1,18 +1,23 @@
 //! What `alien-light run` does to the devices, through a fake OpenRGB server.
 
-#[cfg(unix)]
-use std::time::{Duration, Instant};
 use std::{
     net::{Ipv4Addr, TcpListener},
     process::{Child, Command, Output, Stdio},
 };
+#[cfg(unix)]
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 use alien_light_openrgb_fake::{Change, Device, FakeServer, Fault, sample_devices};
 
+#[cfg(unix)]
+use crate::ends;
 use crate::{
     alien_light,
     check::{in_file, layout, point},
-    ended, wait_until, wait_until_says,
+    ended, first_lines, wait_until, wait_until_says,
 };
 
 #[cfg(unix)]
@@ -167,13 +172,13 @@ fn a_layout_waits_for_its_device_and_sends_nothing_before() {
 #[test]
 fn ctrl_c_ends_a_wait_with_nothing_sent() {
     let server = FakeServer::start(sample_devices(), Fault::None);
-    let (mut child, _) = waiting(run(&server, &["Fan Hub", "Later"]));
+    let (child, _) = waiting(run(&server, &["Fan Hub", "Later"]));
     let started = Instant::now();
     let mut kill = Command::new("kill");
     let sent = kill.args(["-s", "INT", &child.id().to_string()]).status();
     let sent = sent.unwrap();
     assert!(sent.success(), "{sent}");
-    child.wait().unwrap();
+    ends(child, "have ended at once");
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "{:?}",
@@ -205,15 +210,49 @@ fn a_dry_run_cannot_name_a_device() {
     assert!(server.changes().is_empty(), "{:?}", server.changes());
 }
 
+#[test]
+fn no_command_asks_for_a_rescan_when_it_starts() {
+    let file = layout(&[point("a", "Fan Hub", "Inner ring", "[0, 3]")]);
+    in_file("rescan", file, |file| {
+        let file = file.to_str().unwrap();
+        for (line, follows_load) in [
+            ("devices", false),
+            ("check FILE", false),
+            ("run --dry-run", false),
+            ("run --dry-run --layout FILE", false),
+            ("run --device NAME", true),
+            ("run --layout FILE", true),
+            ("identify --device NAME --zone ZONE --leds 0", true),
+        ] {
+            let server = FakeServer::start(sample_devices(), Fault::None);
+            let mut command = alien_light();
+            command.args(line.split(' ').map(|word| match word {
+                "FILE" => file,
+                "NAME" => "Fan Hub",
+                "ZONE" => "Inner ring",
+                word => word,
+            }));
+            command.args(["--port", &server.port().to_string()]);
+            if follows_load {
+                follows(&server, command.spawn().unwrap());
+            } else {
+                first_lines(&mut command, 1);
+            }
+            assert_eq!(server.rescans(), [], "{line}");
+        }
+    });
+}
+
 /// Sends a signal, and returns what the program did about it. This uses the `kill` program, because
 /// the standard library can't send these signals yet.
 #[cfg(unix)]
+#[track_caller]
 pub(crate) fn stop(child: Child, signal: &str) -> Output {
     let mut kill = Command::new("kill");
     let sent = kill.args(["-s", signal, &child.id().to_string()]).status();
     let sent = sent.unwrap();
     assert!(sent.success(), "{sent}");
-    let output = child.wait_with_output().unwrap();
+    let output = ends(child, &format!("have stopped after the signal {signal}"));
     assert!(output.status.success(), "{signal}: {:?}", output.status);
     output
 }
@@ -240,6 +279,26 @@ fn ctrl_c_and_the_other_ways_to_stop_leave_the_devices_blue() {
             assert!(gap >= Duration::from_millis(200), "{gap:?}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_the_program_for_a_while_is_not_a_sleep() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let mut command = run(&server, &["Fan Hub"]);
+    let mut child = command.args(["--simulate-load", "50"]).spawn().unwrap();
+    // Its mode, its colour, and the repeat. Nothing more is due after that.
+    wait_until(&mut child, || server.changes().len() >= 3);
+    let pid = child.id().to_string();
+    for (signal, wait) in [("STOP", 3_500), ("CONT", 1_000)] {
+        let sent = Command::new("kill").args(["-s", signal, &pid]).status();
+        assert!(sent.unwrap().success(), "{signal}");
+        thread::sleep(Duration::from_millis(wait));
+    }
+    // A sleep would have set it up again at once.
+    let changes = server.changes();
+    stop(child, "INT");
+    assert_eq!(changes.len(), 3, "{changes:?}");
 }
 
 #[cfg(unix)]

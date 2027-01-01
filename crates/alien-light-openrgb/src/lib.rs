@@ -1,10 +1,10 @@
 //! A small client that lists the devices OpenRGB has found, and sets their colours.
 //!
 //! It speaks version 6 of OpenRGB's network protocol, which OpenRGB 1.0 and later speak. It can
-//! send six messages. Four only read, or say who's asking: the protocol version, the device list,
+//! send seven messages. Four only read, or say who's asking: the protocol version, the device list,
 //! one device's details, and the name `Alien Light`. Two change a device: one chooses its mode for
-//! a colour on each LED, and the other sets the colours. It connects to this computer and nowhere
-//! else.
+//! a colour on each LED, and the other sets the colours. The last asks OpenRGB to detect its devices
+//! again, which can reset them. It connects to this computer and nowhere else.
 //!
 //! Everything OpenRGB sends is untrusted, so each length, count, and index is checked before it's
 //! used. The text keeps any control character it came with, so clean it before you print it.
@@ -133,8 +133,25 @@ impl Client {
         self.0.set_colours(device.id, colours)
     }
 
-    /// Returns when the last change that was sent to any device was answered, or failed. A change
-    /// that fails without moving this was never sent.
+    /// Asks OpenRGB to detect its devices again, as Rescan Devices does in its window. This waits
+    /// until 200 ms after the last change to any device, but not for OpenRGB's answer. If `stop` is
+    /// true by then, it sends nothing, which isn't an error.
+    ///
+    /// If this doesn't move [`Client::last_change`], nothing was sent, whatever it returns. Once
+    /// it's sent, no change is until [`Client::devices`] has read the list again, even if OpenRGB
+    /// refuses. The list changes many times while OpenRGB detects devices, so give it time to
+    /// settle with [`Client::wait`] first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if OpenRGB closes the connection or sends something that breaks its
+    /// protocol.
+    pub fn rescan(&mut self, stop: &AtomicBool) -> Result<(), Error> {
+        self.0.rescan(stop)
+    }
+
+    /// Returns when the last change that was sent to any device was answered, or failed, or when
+    /// the last rescan was sent. A change that fails without moving this was never sent.
     #[must_use]
     pub fn last_change(&self) -> Option<Instant> {
         self.0.last_change()

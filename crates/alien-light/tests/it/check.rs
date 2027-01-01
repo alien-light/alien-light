@@ -9,13 +9,13 @@ use std::{
 
 use alien_light_openrgb_fake::{FakeServer, Fault};
 
-use crate::{alien_light, identify::list, printed};
+use crate::{alien_light, ended, identify::list, printed};
 
 /// Runs `alien-light check`. It always names a port, because the default could reach a real OpenRGB.
 pub(crate) fn check_file(port: u16, file: &Path) -> Output {
     let mut command = alien_light();
     command.args(["check", "--port", &port.to_string()]);
-    command.arg(file).output().unwrap()
+    ended(command.arg(file))
 }
 
 /// Checks a file with this in it, where `test` keeps its name apart from other tests' files.
