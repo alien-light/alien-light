@@ -52,6 +52,12 @@ alien-light run --layout pc-layout.toml --simulate-load rise
 
 You can start OpenRGB and `alien-light run` in either order. With `--device` or `--layout`, it waits up to 30 seconds for OpenRGB to find the devices, and `--wait` changes that, from 0 to 600 seconds. To keep waiting with no end, give `--wait` the word `forever`.
 
+On Linux, `--notify` also shows a desktop notification when it needs you: if OpenRGB or a device is still missing 60 seconds after the start, if OpenRGB has been lost for 30 seconds and then when it's back, and if an error ends `alien-light run`. It uses `notify-send`, which comes with libnotify. Everything is still printed in the terminal too. With a `--wait` of `forever` too, you can leave it alone:
+
+```sh
+alien-light run --layout pc-layout.toml --wait forever --notify
+```
+
 After the PC sleeps, `alien-light run` sets the devices up again at once. 10 seconds later, it asks OpenRGB to look for devices again, as Rescan Devices does in OpenRGB, because some lights work again only after that. They can show another effect for a few seconds, and then they follow the load again.
 
 Only one `alien-light run` or `identify` works at a time, so two can't send different colours to the same lights. A second one changes nothing, says that another copy is running, and ends. If you run OpenRGB on two ports, each port can have one. This covers only your own copies: one that another user runs, or that you run with `sudo` on Linux, isn't stopped.

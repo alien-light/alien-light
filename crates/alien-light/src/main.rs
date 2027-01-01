@@ -21,6 +21,8 @@ mod layout;
 mod load;
 mod lock;
 mod meter;
+mod notices;
+mod notify;
 mod readings;
 mod run;
 mod sleep;
@@ -42,6 +44,7 @@ use clap::{
     value_parser,
 };
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
+use notify::Notifier;
 use readings::{PATTERNS, SimulatedLoad};
 use target::{Leds, Target};
 
@@ -109,14 +112,22 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
             let wait = *arguments
                 .get_one("wait")
                 .context("--wait should have a default")?;
-            // It's held until this returns, which is after the lights turn blue.
-            let _lock = lock::take(*port)?;
-            if let Some(file) = layout {
-                return printed(run::climb(*port, wait, file, sweep, simulated, out)?);
+            let notifier = Notifier::new(arguments.get_flag("notify"))?;
+            let follow = || {
+                // It's held until this returns, which is after the lights turn blue.
+                let _lock = lock::take(*port)?;
+                if let Some(file) = layout {
+                    return run::climb(*port, wait, notifier, file, sweep, simulated, out);
+                }
+                let names = arguments.get_many("device").unwrap_or_default();
+                let names: Vec<&String> = names.collect();
+                run::run(*port, wait, notifier, &names, simulated, out)
+            };
+            let ended = follow();
+            if let Err(error) = &ended {
+                notifier.show_last(&notices::stopped(error));
             }
-            let names = arguments.get_many("device").unwrap_or_default();
-            let names: Vec<&String> = names.collect();
-            return printed(run::run(*port, wait, &names, simulated, out)?);
+            return printed(ended?);
         }
         Some(("identify", arguments)) => {
             let port = arguments
@@ -235,10 +246,20 @@ fn cli() -> Command {
             "How long to wait at the start for OpenRGB and the devices: from 0 to 600 seconds, or \
              `forever`",
         );
+    let notify = Arg::new("notify")
+        .long("notify")
+        .action(ArgAction::SetTrue)
+        .requires("lights")
+        .conflicts_with("dry-run")
+        .help(
+            "Also show a desktop notification if OpenRGB or a device is still missing after a \
+             minute, if OpenRGB is lost for 30 seconds, or if an error ends this. It needs \
+             `notify-send`, so it's only for Linux",
+        );
     let lights = ArgGroup::new("lights").args(["device", "layout"]);
     let run = Command::new("run")
         .about("Make the devices you name, or the ones in a layout, follow the load until you press Ctrl+C")
-        .args([device, layout, sweep, simulated, wait, port.clone(), dry_run])
+        .args([device, layout, sweep, simulated, wait, notify, port.clone(), dry_run])
         .group(lights);
     let one_device = Arg::new("device")
         .long("device")

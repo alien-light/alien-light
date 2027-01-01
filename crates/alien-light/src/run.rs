@@ -29,6 +29,8 @@ use crate::{
     devices::{NONE_FOUND, PATIENCE, advice, explain},
     layout::{self, Part},
     load::UPDATES_PER_READING,
+    notices::{self, Overdue},
+    notify::Notifier,
     readings::{self, SimulatedLoad},
     sleep::Stopwatch,
     target::Target,
@@ -71,17 +73,18 @@ const MAX_OTHERS: usize = 1024;
 
 /// Makes the named devices follow the load until someone stops the program, then prints how many
 /// colour updates each one got. It's this PC's load, unless there's a simulated one. Without a
-/// `wait`, it waits for the devices with no end.
+/// `wait`, it waits for the devices with no end. It shows some of its news with the `notifier` too.
 pub(crate) fn run(
     port: u16,
     wait: Option<Duration>,
+    notifier: Notifier,
     names: &[&String],
     simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
     // Without a name, there's nothing to wait for.
     let wait = names.first().map_or(Some(Duration::ZERO), |_| wait);
-    follow(port, wait, simulated, out, |found, _| {
+    follow(port, wait, notifier, simulated, out, |found, _| {
         Ok(Plan::named(&choose(found, names)?))
     })
 }
@@ -91,13 +94,14 @@ pub(crate) fn run(
 pub(crate) fn climb(
     port: u16,
     wait: Option<Duration>,
+    notifier: Notifier,
     path: &Path,
     sweep: Option<Direction>,
     simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
     let layout = layout::read(path)?;
-    follow(port, wait, simulated, out, |found, none| {
+    follow(port, wait, notifier, simulated, out, |found, none| {
         let parts = against(layout.clone(), found, none)?;
         Plan::laid_out(parts, sweep, found)
     })
@@ -108,12 +112,16 @@ pub(crate) fn climb(
 fn follow(
     port: u16,
     wait: Option<Duration>,
+    notifier: Notifier,
     simulated: Option<SimulatedLoad>,
     mut out: impl Write,
     plan: impl Fn(&[Device], &str) -> Result<Plan>,
 ) -> Result<io::Result<()>> {
     // Until the end of the wait, Ctrl+C isn't handled, so it ends the program at once.
-    let mut outside = Terminal(Stopwatch::start());
+    let mut outside = Terminal {
+        watch: Stopwatch::start(),
+        notifier,
+    };
     let (client, found, plan) = wait_until_ready(port, wait, &mut outside, plan)?;
     let stop = stop_flag()?;
     let loads = readings::start(simulated)?;
@@ -164,6 +172,8 @@ fn wait_until_ready<T>(
     check: impl Fn(&[Device], &str) -> Result<T>,
 ) -> Result<(Client, Vec<Device>, T)> {
     let end = limit.map(|limit| outside.now().saturating_add(limit));
+    let mut late = Overdue::new(notices::LATE);
+    late.is_due(outside.now());
     let mut connected: Option<Client> = None;
     // The devices that it last said are missing, or nothing for OpenRGB itself.
     let mut said: Option<String> = None;
@@ -202,12 +212,15 @@ fn wait_until_ready<T>(
         }
         if said.as_ref() != Some(&missing) {
             outside.say(&waiting_for(&missing, left));
-            said = Some(missing);
+            said = Some(missing.clone());
         }
         // When the time is up, it looks once more, even without news of a change.
         let next = looked.saturating_add(LOOK_AGAIN);
         let mut changed = connected.is_none();
         while end.is_none_or(|end| outside.now() < end) && !(changed && outside.now() >= next) {
+            if late.is_due(outside.now()) {
+                outside.notify(&notices::still_waiting(&missing));
+            }
             if let Err(error) = outside.pause(connected.as_mut()) {
                 changed = true;
                 // Anything else means the connection is no use, so the next look makes another.
@@ -379,18 +392,23 @@ trait Outside {
     /// Waits for [`UPDATE_GAP`], through the client if it's connected.
     fn pause(&mut self, client: Option<&mut Client>) -> Result<(), Error>;
     fn say(&mut self, news: &str);
+    /// Shows a desktop notification, if they're wanted. It never waits for it.
+    fn notify(&mut self, text: &str);
 }
 
-/// The real time since the start, and standard error.
-struct Terminal(Stopwatch);
+/// The real time since the start, standard error, and the desktop.
+struct Terminal {
+    watch: Stopwatch,
+    notifier: Notifier,
+}
 
 impl Outside for Terminal {
     fn now(&self) -> Duration {
-        self.0.elapsed()
+        self.watch.elapsed()
     }
 
     fn asleep(&self) -> Option<Duration> {
-        self.0.asleep()
+        self.watch.asleep()
     }
 
     fn pause(&mut self, client: Option<&mut Client>) -> Result<(), Error> {
@@ -401,13 +419,17 @@ impl Outside for Terminal {
             thread::sleep(UPDATE_GAP);
             Ok(())
         };
-        self.0.note_pause(from, UPDATE_GAP);
+        self.watch.note_pause(from, UPDATE_GAP);
         paused
     }
 
     /// The devices still follow the load if standard error is closed.
     fn say(&mut self, news: &str) {
         let _ = writeln!(io::stderr(), "{news}");
+    }
+
+    fn notify(&mut self, text: &str) {
+        self.notifier.show(text);
     }
 }
 
@@ -528,6 +550,8 @@ struct Run<O> {
     link: Link,
     /// The worst state of the link that's been said, until every device is set up again.
     said: Link,
+    /// Whether OpenRGB has been lost for long enough to show it on the desktop.
+    lost: Overdue,
     /// When the list last changed.
     changed_at: Duration,
     /// Whether a try to connect or to read the list timed out, and none has worked since.
@@ -561,6 +585,7 @@ impl<O: Outside> Run<O> {
             leaving: false,
             link: Link::Ready,
             said: Link::Ready,
+            lost: Overdue::new(notices::LOST),
             changed_at: Duration::ZERO,
             slow: false,
             connect_at: Duration::ZERO,
@@ -754,6 +779,9 @@ impl<O: Outside> Run<O> {
         }
         if mem::replace(&mut self.said, Link::Ready) == Link::Lost {
             self.outside.say("OpenRGB is back.");
+            if self.lost.end() {
+                self.notify(notices::BACK);
+            }
         }
         Ok(())
     }
@@ -790,8 +818,19 @@ impl<O: Outside> Run<O> {
             self.said = self.link;
             self.outside.say(&news);
         }
+        // This runs after each failed try to connect, so an OpenRGB that's back never counts as lost.
+        if self.link == Link::Lost && self.lost.is_due(self.outside.now()) {
+            self.notify(notices::GONE);
+        }
         self.forget_devices();
         Ok(())
+    }
+
+    /// Shows a desktop notification, unless the program is stopping.
+    fn notify(&mut self, text: &str) {
+        if !self.stop.load(Ordering::SeqCst) {
+            self.outside.notify(text);
+        }
     }
 
     /// Forgets the devices, so nothing is sent to them until the list is read again.
@@ -1137,10 +1176,13 @@ mod tests {
         Change, Device, FakeServer, Fault, Zone, message, sample_devices,
     };
 
-    use super::{Link, Outside, PATIENCE, Plan, QUICK, Run, choose, wait_until_ready};
+    use super::{Link, Outside, PATIENCE, Plan, QUICK, Run, Terminal, choose, wait_until_ready};
     use crate::{
         identify::ASKER,
         layout::Part,
+        notices,
+        notify::Notifier,
+        sleep::Stopwatch,
         target::{Leds, Target},
     };
 
@@ -1166,6 +1208,10 @@ mod tests {
         events: Vec<Event>,
         sent: Vec<Sent>,
         said: Vec<String>,
+        /// When it asked for each notification, and its text.
+        notified: Vec<(u64, String)>,
+        /// What shows them, which is nothing unless a test sets its notifier.
+        terminal: Terminal,
         /// When it said that it's asking for a rescan.
         rescans: Vec<u64>,
         /// Whether the last pause was given a client to wait through.
@@ -1185,6 +1231,11 @@ mod tests {
                 events: events.to_vec(),
                 sent: Vec::new(),
                 said: Vec::new(),
+                notified: Vec::new(),
+                terminal: Terminal {
+                    watch: Stopwatch::start(),
+                    notifier: Notifier(None),
+                },
                 rescans: Vec::new(),
                 connected: false,
                 by_layout,
@@ -1238,6 +1289,17 @@ mod tests {
             self.now = self.now.saturating_add(UPDATE_GAP);
             let arriving = self.play_events();
             client.map_or(Ok(()), |client| client.wait(arriving))
+        }
+
+        fn notify(&mut self, text: &str) {
+            self.notified.push((self.milliseconds(), text.to_owned()));
+            let started = Instant::now();
+            self.terminal.notify(text);
+            let took = started.elapsed();
+            assert!(
+                took < Duration::from_secs(1),
+                "it held up the colours: {took:?}"
+            );
         }
 
         fn say(&mut self, news: &str) {
@@ -1412,10 +1474,13 @@ mod tests {
     fn a_problem_that_waiting_cannot_fix_ends_at_once() {
         let mut known = list(&[(2, "Two")]);
         known[0].leds = 0;
-        let (error, stage) = wait_for(known, &[]);
-        let error = error.unwrap();
-        assert!(error.starts_with("Two has no LEDs"), "{error}");
-        assert_eq!((stage.milliseconds(), stage.said.len()), (0, 0));
+        for limit in [Some(Duration::from_secs(30)), None] {
+            let server = FakeServer::start(known.clone(), Fault::None);
+            let (error, stage) = wait_on(server, limit, &[]);
+            let error = error.unwrap();
+            assert!(error.starts_with("Two has no LEDs"), "{error}");
+            assert_eq!((stage.milliseconds(), stage.said.len()), (0, 0));
+        }
     }
 
     #[test]
@@ -1430,6 +1495,8 @@ mod tests {
         assert!((7_200_000..=7_201_000).contains(&ended), "{ended}");
         let expected = "Alien Light is waiting for OpenRGB to find:\n  Two\nPress Ctrl+C to stop.";
         assert_eq!(stage.said, [expected]);
+        let late = "Still waiting for OpenRGB to find: Two.";
+        assert_eq!(stage.notified, [(60_000, late.to_owned())]);
     }
 
     #[test]
@@ -1442,6 +1509,103 @@ mod tests {
             let (error, stage) = wait_on(server, limit, &[mend]);
             assert_eq!(error.is_some(), limit.is_some(), "{error:?}");
             assert_eq!(stage.milliseconds(), expected, "{:?}", stage.said);
+        }
+    }
+
+    fn back(stage: &mut Stage) {
+        stage.server.come_back(list(&[(1, "One"), (2, "Two")]));
+    }
+
+    #[test]
+    fn a_start_shows_what_is_missing_only_after_60_seconds() {
+        let away = "Still waiting for OpenRGB. Check that it's running and its server is on.";
+        for (at, expected) in [(59_800, None), (60_000, None), (60_200, Some(away))] {
+            let server = FakeServer::start(Vec::new(), Fault::None);
+            let events: [Event; 2] = [(0, |stage| stage.server.go_away()), (at, back)];
+            let (error, stage) = wait_on(server, None, &events);
+            assert_eq!(error, None);
+            let notified: Vec<_> = stage.notified.iter().map(|each| &*each.1).collect();
+            assert_eq!(notified, Vec::from_iter(expected), "{at}");
+        }
+        // The error that ends it says what's missing, so this doesn't too.
+        let server = FakeServer::start(Vec::new(), Fault::None);
+        let (error, stage) = wait_on(server, Some(Duration::from_secs(60)), &[]);
+        assert!(error.is_some());
+        assert_eq!(stage.notified, []);
+    }
+
+    #[test]
+    fn only_a_loss_of_30_seconds_is_shown_and_then_its_end_is_too() {
+        let away: fn(&mut Stage) = |stage| stage.server.go_away();
+        let shown = |events: &[Event]| {
+            let (_, stage, _) = play(&[50.0; 150], Fault::None, events);
+            stage.notified
+        };
+        let gone = |at| (at, notices::GONE.to_owned());
+        let returned = |at| (at, notices::BACK.to_owned());
+        // It's lost at 3 seconds, and tries again every 5.
+        assert_eq!(shown(&[(3_000, away), (32_800, back)]), []);
+        assert_eq!(shown(&[(3_000, away), (33_000, back)]), []);
+        let long = [(3_000, away), (33_200, back)];
+        assert_eq!(shown(&long), [gone(33_000), returned(39_000)]);
+        // Each loss counts from its own start, and is shown once however long it is. A changed list
+        // isn't a loss.
+        let changed: fn(&mut Stage) = |stage| {
+            stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
+        };
+        let two = [
+            (3_000, away),
+            (28_800, back),
+            (35_000, changed),
+            (40_000, away),
+        ];
+        assert_eq!(shown(&two), [gone(70_000)]);
+        let both = [long.as_slice(), &[(50_000, away), (130_000, back)]].concat();
+        let expected = [
+            gone(33_000),
+            returned(39_000),
+            gone(80_000),
+            returned(131_000),
+        ];
+        assert_eq!(shown(&both), expected);
+    }
+
+    #[test]
+    fn stopping_shows_nothing_even_as_openrgb_comes_back() {
+        // It connects again at 38 seconds, and is stopped before the list settles.
+        let stop: Event = (38_400, |stage| stage.stop.store(true, Ordering::SeqCst));
+        let events: [Event; 3] = [
+            (3_000, |stage| stage.server.go_away()),
+            (35_000, back),
+            stop,
+        ];
+        let (_, stage, _) = play(&[50.0; 60], Fault::None, &events);
+        assert_eq!(stage.said.last().unwrap(), "OpenRGB is back.");
+        assert_eq!(stage.notified, [(33_000, notices::GONE.to_owned())]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_or_missing_notifier_does_not_hold_up_the_colours() {
+        // `yes` never ends by itself.
+        let hung: Event = (0, |stage| stage.terminal.notifier = Notifier(Some("yes")));
+        let missing: Event = (0, |stage| {
+            stage.terminal.notifier = Notifier(Some("no-such"))
+        });
+        let away: Event = (3_000, |stage| stage.server.go_away());
+        for (notifier, hangs) in [(hung, true), (missing, false)] {
+            let started = Instant::now();
+            let (_, stage, _) = play(&[50.0; 45], Fault::None, &[notifier, away, (35_000, back)]);
+            let sent: Vec<_> = colours_to(&stage, 1).iter().map(|sent| sent.0).collect();
+            assert_eq!(sent, [0, 1_000, 39_000, 40_000, 45_000, 45_000]);
+            // It's given up on, so hung ones can't pile up, and nothing is left, even as a zombie.
+            let children = ["--ppid", &std::process::id().to_string(), "-o", "comm="];
+            let children = || std::process::Command::new("ps").args(children).output();
+            while children().unwrap().stdout != b"ps\n" {
+                assert!(started.elapsed() < PATIENCE * 2, "it's still there");
+            }
+            let took = started.elapsed();
+            assert!(!hangs || took >= crate::notify::LIMIT, "{took:?}");
         }
     }
 
