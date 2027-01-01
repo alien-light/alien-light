@@ -29,8 +29,13 @@ pub(crate) fn gone() -> Notice {
     Notice::new("OpenRGB isn't responding", text)
 }
 
-pub(crate) fn back() -> Notice {
-    let text = "Alien Light is controlling your lights again.";
+/// Says that OpenRGB is back, and names the devices that are still `left_out`, if there are any.
+pub(crate) fn back(left_out: &[&str]) -> Notice {
+    let text = if left_out.is_empty() {
+        "Alien Light is controlling your lights again.".to_owned()
+    } else {
+        format!("Alien Light is still waiting for: {}.", left_out.join(", "))
+    };
     Notice::new("OpenRGB is back", text)
 }
 

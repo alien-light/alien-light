@@ -788,7 +788,9 @@ impl<O: Outside> Run<O> {
         if mem::replace(&mut self.said, Link::Ready) == Link::Lost {
             self.outside.say("OpenRGB is back.");
             if self.lost.end() {
-                self.notify(&notices::back());
+                let left_out = self.followers.iter().filter(|each| each.problem.is_some());
+                let left_out: Vec<_> = left_out.map(|each| &*each.label).collect();
+                self.notify(&notices::back(&left_out));
             }
         }
         Ok(())
@@ -1610,6 +1612,26 @@ mod tests {
             returned(131_000),
         ];
         assert_eq!(shown(&both), expected);
+    }
+
+    #[test]
+    fn a_return_without_every_device_names_the_ones_it_waits_for() {
+        let one: fn(&mut Stage) = |stage| stage.server.come_back(list(&[(1, "One")]));
+        let neither: fn(&mut Stage) = |stage| stage.server.come_back(list(&[(3, "Other")]));
+        let refused: fn(&mut Stage) = |stage| {
+            back(stage);
+            stage.server.set_fault(Fault::Refused {
+                device: 1,
+                kind: 1050,
+                status: 5,
+            });
+        };
+        for (returns, waits_for) in [(one, "Two"), (neither, "One, Two"), (refused, "One")] {
+            let events: [Event; 2] = [(3_000, |stage| stage.server.go_away()), (35_000, returns)];
+            let (_, stage, _) = play(&[50.0; 45], Fault::None, &events);
+            let text = format!("OpenRGB is back: Alien Light is still waiting for: {waits_for}.");
+            assert_eq!(stage.notified, [(33_000, GONE.to_owned()), (39_000, text)]);
+        }
     }
 
     #[test]
