@@ -127,16 +127,19 @@ fn ended(command: &mut Command) -> Output {
 #[track_caller]
 fn ends(mut child: Child, expected: &str) -> Output {
     // The program can't end while a pipe is full, so other threads read both as it runs.
-    fn read(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    fn read(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
         thread::spawn(move || {
             let mut bytes = Vec::new();
-            pipe.read_to_end(&mut bytes).unwrap();
+            // A test can have closed it already.
+            if let Some(mut pipe) = pipe {
+                pipe.read_to_end(&mut bytes).unwrap();
+            }
             bytes
         })
     }
     let started = Instant::now();
-    let stdout = read(child.stdout.take().unwrap());
-    let stderr = read(child.stderr.take().unwrap());
+    let stdout = read(child.stdout.take());
+    let stderr = read(child.stderr.take());
     let mut has_ended = false;
     while !has_ended && started.elapsed() < PATIENT {
         thread::sleep(Duration::from_millis(10));

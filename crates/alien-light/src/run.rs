@@ -2006,24 +2006,24 @@ mod tests {
     #[test]
     fn no_rescan_is_asked_for_once_ctrl_c_is_pressed() {
         // It's pressed in the same pause that the rescan falls due.
-        let in_pause = |stage: &mut Stage| stage.stop.store(true, Ordering::SeqCst);
-        // Made-up time is so quick that the rescan still has to wait for most of the real 200 ms
-        // since the last change. The news of an event takes the first 20 ms.
-        let in_gap = |stage: &mut Stage| {
-            let stop = Arc::clone(&stage.stop);
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(60));
-                stop.store(true, Ordering::SeqCst);
-            });
-        };
-        for stop in [in_pause as fn(&mut Stage), in_gap] {
-            let events = [(2_000, sleep as fn(&mut Stage)), (12_000, stop)];
-            let (ended, stage, _) = play(&[50.0; 30], Fault::None, &events);
-            assert_eq!(stage.rescans, [0; 0]);
-            // So the devices keep their IDs, and get both blues at once.
-            assert_eq!(stage.sent[12..], [1, 2, 1, 2].map(|id| (12_000, id, IDLE)));
-            assert_eq!((ended, stage.said), (Ok(()), vec![]));
-        }
+        let stop: Event = (12_000, |stage| stage.stop.store(true, Ordering::SeqCst));
+        let (ended, stage, _) = play(&[50.0; 30], Fault::None, &[(2_000, sleep), stop]);
+        assert_eq!(stage.rescans, [0; 0]);
+        // So the devices keep their IDs, and get both blues at once.
+        assert_eq!(stage.sent[12..], [1, 2, 1, 2].map(|id| (12_000, id, IDLE)));
+        assert_eq!((ended, stage.said), (Ok(()), vec![]));
+
+        // It's pressed just after `pause` has looked, so the client is the one that notices.
+        let mut run = start();
+        run.show(0.5);
+        run.update().unwrap();
+        run.stop.store(true, Ordering::SeqCst);
+        run.rescan().unwrap();
+        assert_eq!(run.outside.server.rescans().len(), 0);
+        run.leave_idle().unwrap();
+        run.outside.note();
+        assert_eq!(run.outside.sent[2..], [(0, 1, IDLE); 2]);
+        assert_eq!(run.outside.said, [""; 0]);
     }
 
     #[test]

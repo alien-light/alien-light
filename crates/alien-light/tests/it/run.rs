@@ -172,13 +172,13 @@ fn a_layout_waits_for_its_device_and_sends_nothing_before() {
 #[test]
 fn ctrl_c_ends_a_wait_with_nothing_sent() {
     let server = FakeServer::start(sample_devices(), Fault::None);
-    let (mut child, _) = waiting(run(&server, &["Fan Hub", "Later"]));
+    let (child, _) = waiting(run(&server, &["Fan Hub", "Later"]));
     let started = Instant::now();
     let mut kill = Command::new("kill");
     let sent = kill.args(["-s", "INT", &child.id().to_string()]).status();
     let sent = sent.unwrap();
     assert!(sent.success(), "{sent}");
-    child.wait().unwrap();
+    ends(child, "have ended at once");
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "{:?}",

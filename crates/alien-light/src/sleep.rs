@@ -32,8 +32,9 @@ impl Stopwatch {
     ///
     /// On Linux, the PC's uptime includes sleep, and [`Instant`] doesn't. So a program that was
     /// stopped for a while doesn't count. On Windows, everything that safe code can read includes
-    /// sleep, so a pause that takes too long counts, whether the PC slept or only the program was
-    /// suspended. Sleep that starts outside a pause goes unnoticed there.
+    /// sleep, so a pause that takes too long counts, whether the PC slept, the program was
+    /// suspended, or a message from OpenRGB arrived slowly. Sleep that starts outside a pause goes
+    /// unnoticed there.
     pub(crate) fn asleep(&self) -> Option<Duration> {
         if cfg!(windows) {
             return Some(self.overslept);
