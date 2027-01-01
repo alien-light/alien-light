@@ -762,7 +762,7 @@ impl<O: Outside> Run<O> {
             ErrorKind::ListChanged | ErrorKind::DeviceGone => {
                 self.link = Link::Changed;
                 self.changed_at = self.outside.now();
-                "OpenRGB's list of devices changed, so Alien Light is reading it again.".to_owned()
+                "OpenRGB's devices changed. Checking them again.".to_owned()
             }
             kind => {
                 // A change that timed out, while the link was ready, had all of `PATIENCE`.
@@ -821,7 +821,7 @@ impl<O: Outside> Run<O> {
         if self.client.last_change() != before {
             self.awake_at = None;
             self.outside
-                .say("The PC slept, so Alien Light is asking OpenRGB to look for devices again.");
+                .say("The PC woke up. Rescanning for devices, as some lights need it after sleep.");
         }
         if asked.is_ok() {
             self.link = Link::Changed;
@@ -1016,23 +1016,25 @@ impl Follower {
         if self.problem.replace(problem) == Some(problem) {
             return;
         }
+        let label = &self.label;
         let why = match problem {
-            Problem::Missing => "OpenRGB no longer lists it",
+            Problem::Missing => {
+                let news = "has gone missing from OpenRGB. Waiting for it to come back.";
+                return outside.say(&format!("{label} {news}"));
+            }
+            Problem::Refused => {
+                let news =
+                    format!("OpenRGB refused to change {label}. Trying again every 5 seconds.");
+                return outside.say(&news);
+            }
             Problem::NoLeds => "it has no LEDs now",
             Problem::NoMode => "it has no mode now that takes a colour for each LED",
-            Problem::Refused => "OpenRGB refused to change it",
             Problem::Unfit => "the layout's LEDs for it can't all be found on it now",
             Problem::Unclear => "it can't be told apart from another device now",
             Problem::Split => "its parts in the layout point to different devices now",
         };
-        let next = if problem == Problem::Refused {
-            "tries again every 5 seconds"
-        } else {
-            "looks for it again when OpenRGB's list changes"
-        };
-        let label = &self.label;
         outside.say(&format!(
-            "{label} is left out, because {why}. Alien Light {next}."
+            "Can't light {label}: {why}. Checking again when OpenRGB's devices change."
         ));
     }
 
@@ -1088,7 +1090,7 @@ impl Follower {
                 }
                 if self.problem.take().is_some() && !self.unfit {
                     let label = &self.label;
-                    outside.say(&format!("{label} follows the load again."));
+                    outside.say(&format!("{label} is back."));
                 }
             }
             Err(error) if error.kind() == ErrorKind::Refused => {
@@ -1131,7 +1133,8 @@ mod tests {
     const IDLE: Option<[u8; 3]> = Some([0x2a, 0x5c, 0xff]);
     const BUSY: Option<[u8; 3]> = Some([0xa0, 0x20, 0xff]);
     const FULL: Option<[u8; 3]> = Some([0xff, 0x1f, 0x3a]);
-    const ASKED: &str = "The PC slept, so Alien Light is asking OpenRGB to look for devices again.";
+    const ASKED: &str =
+        "The PC woke up. Rescanning for devices, as some lights need it after sleep.";
 
     /// Something that happens at a made-up millisecond.
     type Event = (u64, fn(&mut Stage));
@@ -1643,7 +1646,7 @@ mod tests {
             panic!("{:?}", stage.said);
         };
         assert!(
-            changed.starts_with("OpenRGB's list of devices changed"),
+            changed.starts_with("OpenRGB's devices changed"),
             "{changed}"
         );
         assert!(lost.starts_with("Alien Light lost OpenRGB"), "{lost}");
@@ -1761,10 +1764,9 @@ mod tests {
         assert_eq!(both, [(14_000, 4, BUSY), (14_000, 5, BUSY)]);
         assert_eq!(stage.sent[13..15], [(15_000, 4, BUSY), (15_000, 5, BUSY)]);
         assert_eq!(stage.sent[15..], [4, 5, 4, 5].map(|id| (16_000, id, IDLE)));
-        let changed = "OpenRGB's list of devices changed, so Alien Light is reading it again.";
-        let missing = "Two is left out, because OpenRGB no longer lists it. Alien Light looks for \
-                       it again when OpenRGB's list changes.";
-        let back = "Two follows the load again.";
+        let changed = "OpenRGB's devices changed. Checking them again.";
+        let missing = "Two has gone missing from OpenRGB. Waiting for it to come back.";
+        let back = "Two is back.";
         assert_eq!(stage.said, [changed, missing, changed, back]);
     }
 
@@ -1777,7 +1779,7 @@ mod tests {
         };
         let (_, stage, _) = play(&[50.0; 6], Fault::None, &[(0, change)]);
         assert!(
-            stage.said[0].starts_with("OpenRGB's list of devices changed"),
+            stage.said[0].starts_with("OpenRGB's devices changed"),
             "{:?}",
             stage.said
         );
@@ -1800,9 +1802,9 @@ mod tests {
         };
         let changed = message(0, 100, &[]);
         for (fault, news, two_follows) in [
-            (refused(1050, 5), "refused to change it", true),
-            (refused(1100, 5), "refused to change it", true),
-            (refused(1050, 4), "list of devices changed", false),
+            (refused(1050, 5), "refused to change One", true),
+            (refused(1100, 5), "refused to change One", true),
+            (refused(1050, 4), "devices changed", false),
             // The list changes after One's mode is chosen, so nothing goes to Two.
             (Fault::Unasked(1100, changed), "devices changed", false),
             (Fault::Raw(1050, Vec::new()), "lost OpenRGB", false),
@@ -2125,10 +2127,9 @@ mod tests {
         assert_eq!(stage.sent[18..21], repeats);
         let blue = [5, 4, 6, 5, 4, 6].map(|id| (23_000, id, IDLE));
         assert_eq!(stage.sent[21..], blue);
-        let changed = "OpenRGB's list of devices changed, so Alien Light is reading it again.";
-        let missing = "RAM (2 of 2) is left out, because OpenRGB no longer lists it. Alien Light \
-                       looks for it again when OpenRGB's list changes.";
-        let back = "RAM (2 of 3) follows the load again.";
+        let changed = "OpenRGB's devices changed. Checking them again.";
+        let missing = "RAM (2 of 2) has gone missing from OpenRGB. Waiting for it to come back.";
+        let back = "RAM (2 of 3) is back.";
         assert_eq!(stage.said, [changed, missing, changed, changed, back]);
         let expected =
             "Colour updates sent:\n  10  RAM (1 of 3)\n   6  RAM (2 of 3)\n   4  RAM (3 of 3)\n";
@@ -2147,8 +2148,8 @@ mod tests {
         assert!(sent_to(&normal, 2).len() > 3, "{:?}", normal.sent);
         assert_eq!(sent_to(&stage, 2), sent_to(&normal, 2));
         assert!(counts.contains(" 0  RAM (1 of 2)\n"), "{counts}");
-        let left_out = "RAM (1 of 2) is left out, because OpenRGB refused to change it.";
-        assert!(stage.said[0].starts_with(left_out), "{:?}", stage.said);
+        let refused = "OpenRGB refused to change RAM (1 of 2). Trying again every 5 seconds.";
+        assert_eq!(stage.said[0], refused);
 
         // Its place in the list changes, and it still isn't tried any sooner.
         let swap: Event = (6_000, |stage| {
@@ -2472,21 +2473,17 @@ mod tests {
         stage.server.set_devices([low, vec![high, other]].concat());
     }
 
-    /// Checks that the low device is left out after `event`, for the reason `why`, until it's back.
-    /// Stopping before then leaves it blue only if it's `sure` which device it is.
+    /// Checks that the low device is left out after `event` until it's back, and that `news` says
+    /// so. Stopping before then leaves it blue only if it's `sure` which device it is.
     #[track_caller]
-    fn check_left_out(event: fn(&mut Stage), why: &str, sure: bool) {
+    fn check_left_out(event: fn(&mut Stage), news: &str, sure: bool) {
         // It comes back with one more LED, which shows the whole load's colour.
         let back: Event = (7_000, |stage| instead(stage, vec![ram(1, LOW, 3)]));
         let events = [(2_000, event), back];
         let (stage, _) = play_layout(&pair(), &[50.0; 14], Fault::None, &events);
-        let changed = "OpenRGB's list of devices changed, so Alien Light is reading it again.";
-        let left_out = format!(
-            "RAM (0x19) is left out, because {why}. Alien Light looks for it again when \
-             OpenRGB's list changes."
-        );
-        let follows = "RAM (0x19) follows the load again.";
-        assert_eq!(stage.said, [changed, &left_out, changed, follows]);
+        let changed = "OpenRGB's devices changed. Checking them again.";
+        let follows = "RAM (0x19) is back.";
+        assert_eq!(stage.said, [changed, news, changed, follows]);
         assert_eq!(times_to(&stage, 1)[..2], [0, 1_000]);
         let returned = (10_000, vec![FULL, FULL, BUSY]);
         assert_eq!(leds_to(&stage, 1)[2], returned);
@@ -2505,10 +2502,12 @@ mod tests {
     #[test]
     fn a_device_that_is_gone_is_left_out() {
         let gone = |stage: &mut Stage| instead(stage, Vec::new());
-        check_left_out(gone, "OpenRGB no longer lists it", false);
+        let news = "RAM (0x19) has gone missing from OpenRGB. Waiting for it to come back.";
+        check_left_out(gone, news, false);
     }
 
-    const UNFIT: &str = "the layout's LEDs for it can't all be found on it now";
+    const UNFIT: &str = "Can't light RAM (0x19): the layout's LEDs for it can't all be found on it \
+                         now. Checking again when OpenRGB's devices change.";
 
     #[test]
     fn a_device_with_too_few_leds_is_left_out_and_still_left_blue() {
@@ -2531,8 +2530,9 @@ mod tests {
         let twin = |stage: &mut Stage| {
             instead(stage, vec![ram(1, LOW, 2), ram(4, "bus 1, 0x19b", 2)]);
         };
-        let why = "it can't be told apart from another device now";
-        check_left_out(twin, why, false);
+        let news = "Can't light RAM (0x19): it can't be told apart from another device now. \
+                    Checking again when OpenRGB's devices change.";
+        check_left_out(twin, news, false);
     }
 
     #[test]
@@ -2541,8 +2541,9 @@ mod tests {
             let devices = vec![ram(1, "bus 3, 0x19", 2), ram(4, "bus 1, 0x20", 2)];
             instead(stage, devices);
         };
-        let why = "its parts in the layout point to different devices now";
-        check_left_out(split, why, false);
+        let news = "Can't light RAM (0x19): its parts in the layout point to different devices \
+                    now. Checking again when OpenRGB's devices change.";
+        check_left_out(split, news, false);
     }
 
     #[test]
@@ -2553,7 +2554,7 @@ mod tests {
             stage.server.set_devices(devices);
         });
         let (stage, _) = play_layout(&pair(), &[50.0; 7], Fault::None, &[gone]);
-        let missing = "RAM (bus 2, 0x1a) is left out, because OpenRGB no longer lists it.";
+        let missing = "RAM (bus 2, 0x1a) has gone missing from OpenRGB.";
         assert!(stage.said[1].starts_with(missing), "{:?}", stage.said);
         let left = "These devices couldn't be set to blue:\n  RAM (bus 2, 0x1a)";
         assert_eq!(stage.said.last().unwrap(), left);
