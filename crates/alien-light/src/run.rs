@@ -183,7 +183,15 @@ fn wait_until_ready<T>(
         let listed = client.and_then(|mut client| Ok((client.devices()?, client)));
         let (error, missing) = match listed {
             Ok((found, client)) => match check(&found, NONE_FOUND) {
-                Ok(checked) => return Ok((client, found, checked)),
+                Ok(checked) => {
+                    // This goes by what it was last waiting for.
+                    match said.as_deref() {
+                        None => {}
+                        Some("") => outside.say("Alien Light connected to OpenRGB."),
+                        Some(_) => outside.say("OpenRGB has found every device."),
+                    }
+                    return Ok((client, found, checked));
+                }
                 Err(error) => {
                     connected = Some(client);
                     let missing = error.downcast::<Missing>()?;
@@ -1189,6 +1197,8 @@ mod tests {
     const IDLE: Option<[u8; 3]> = Some([0x2a, 0x5c, 0xff]);
     const BUSY: Option<[u8; 3]> = Some([0xa0, 0x20, 0xff]);
     const FULL: Option<[u8; 3]> = Some([0xff, 0x1f, 0x3a]);
+    const CONNECTED: &str = "Alien Light connected to OpenRGB.";
+    const FOUND: &str = "OpenRGB has found every device.";
     const ASKED: &str =
         "The PC woke up. Rescanning for devices, as some lights need it after sleep.";
 
@@ -1433,7 +1443,8 @@ mod tests {
                  Press Ctrl+C to stop."
             )
         };
-        assert_eq!(stage.said, [says(30, "One\n  Two"), says(27, "Two")]);
+        let waits = [says(30, "One\n  Two"), says(27, "Two")];
+        assert_eq!(stage.said, [&waits[..], &[FOUND.to_owned()]].concat());
     }
 
     #[test]
@@ -1467,7 +1478,28 @@ mod tests {
             "{:?}",
             stage.said
         );
-        assert_eq!(stage.said.len(), 2, "{:?}", stage.said);
+        assert_eq!(stage.said[2..], [CONNECTED]);
+    }
+
+    #[test]
+    fn a_wait_for_openrgb_and_then_a_device_ends_with_the_device() {
+        // OpenRGB closes the connection until 3 seconds, and finds Two at 6.
+        let server = FakeServer::start(list(&[(1, "One")]), Fault::Raw(0, Vec::new()));
+        let mend: Event = (3_000, |stage| stage.server.set_fault(Fault::None));
+        let both: Event = (6_000, |stage| {
+            stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
+        });
+        let (_, stage) = wait_on(server, None, &[mend, both]);
+        assert!(stage.said[0].contains("for OpenRGB. "), "{:?}", stage.said);
+        assert!(stage.said[1].contains("find:\n  Two"), "{:?}", stage.said);
+        assert_eq!(stage.said[2..], [FOUND]);
+    }
+
+    #[test]
+    fn a_start_that_never_waits_says_nothing() {
+        let (error, stage) = wait_for(list(&[(1, "One"), (2, "Two")]), &[]);
+        assert_eq!(error, None);
+        assert!(stage.said.is_empty(), "{:?}", stage.said);
     }
 
     #[test]
@@ -1488,14 +1520,15 @@ mod tests {
         let hours: Event = (7_200_000, |stage| {
             stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
         });
-        let server = FakeServer::start(list(&[(1, "One")]), Fault::None);
+        let server = FakeServer::start(Vec::new(), Fault::None);
         let (error, stage) = wait_on(server, None, &[hours]);
         assert_eq!(error, None);
         let ended = stage.milliseconds();
         assert!((7_200_000..=7_201_000).contains(&ended), "{ended}");
-        let expected = "Alien Light is waiting for OpenRGB to find:\n  Two\nPress Ctrl+C to stop.";
-        assert_eq!(stage.said, [expected]);
-        let late = "Still waiting for OpenRGB to find: Two.";
+        let expected =
+            "Alien Light is waiting for OpenRGB to find:\n  One\n  Two\nPress Ctrl+C to stop.";
+        assert_eq!(stage.said, [expected, FOUND]);
+        let late = "Still waiting for OpenRGB to find: One, Two.";
         assert_eq!(stage.notified, [(60_000, late.to_owned())]);
     }
 
@@ -1509,6 +1542,9 @@ mod tests {
             let (error, stage) = wait_on(server, limit, &[mend]);
             assert_eq!(error.is_some(), limit.is_some(), "{error:?}");
             assert_eq!(stage.milliseconds(), expected, "{:?}", stage.said);
+            // This waits for OpenRGB itself, and never for a device.
+            let connected = limit.is_none().then_some(CONNECTED);
+            assert_eq!(stage.said.get(1).map(String::as_str), connected);
         }
     }
 
