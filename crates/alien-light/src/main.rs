@@ -13,6 +13,7 @@
     clippy::unwrap_used
 )]
 
+mod autostart;
 mod check;
 mod complete;
 mod devices;
@@ -129,6 +130,11 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
             }
             return printed(ended?);
         }
+        Some(("autostart", arguments)) => match arguments.subcommand() {
+            Some(("on", arguments)) => autostart::on(arguments)?,
+            Some(("off", _)) => autostart::off()?,
+            _ => autostart::status()?,
+        },
         Some(("identify", arguments)) => {
             let port = arguments
                 .get_one("port")
@@ -157,32 +163,12 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
     )
 }
 
-fn cli() -> Command {
-    let port = Arg::new("port")
-        .long("port")
-        .value_name("PORT")
-        .value_parser(value_parser!(u16).range(1..))
-        .default_value(OPENRGB_PORT)
-        .help("The port of OpenRGB's server on this computer");
-    let json = Arg::new("json")
-        .long("json")
-        .action(ArgAction::SetTrue)
-        .help("Print JSON, for a script or an agent");
-    let devices = Command::new("devices")
-        .about("List the devices OpenRGB has found, without changing them")
-        .args([port.clone(), json.clone()]);
-    let load = Command::new("load")
-        .about("Show how hard the PC is working, and the colour that gives")
-        .arg(json);
-    let dry_run = Arg::new("dry-run")
-        .long("dry-run")
-        .action(ArgAction::SetTrue)
-        .help("Print each colour that would be sent, and send nothing");
+/// The options that say which lights follow which load, which `run` and `autostart on` share.
+fn lights_options() -> [Arg; 5] {
     let device = Arg::new("device")
         .long("device")
         .value_name("NAME")
         .action(ArgAction::Append)
-        .conflicts_with("dry-run")
         .help(
             "Change every device that has this name, written exactly as in `alien-light devices`. \
              Repeat it for more names",
@@ -232,6 +218,34 @@ fn cli() -> Command {
             "Follow a simulated load instead of this PC's, to try things out: a whole number from \
              0 to 100, `rise`, `jump`, or `blips`",
         );
+    [device, layout, sweep, simulated, port()]
+}
+
+fn port() -> Arg {
+    Arg::new("port")
+        .long("port")
+        .value_name("PORT")
+        .value_parser(value_parser!(u16).range(1..))
+        .default_value(OPENRGB_PORT)
+        .help("The port of OpenRGB's server on this computer")
+}
+
+fn cli() -> Command {
+    let json = Arg::new("json")
+        .long("json")
+        .action(ArgAction::SetTrue)
+        .help("Print JSON, for a script or an agent");
+    let devices = Command::new("devices")
+        .about("List the devices OpenRGB has found, without changing them")
+        .args([port(), json.clone()]);
+    let load = Command::new("load")
+        .about("Show how hard the PC is working, and the colour that gives")
+        .arg(json);
+    let dry_run = Arg::new("dry-run")
+        .long("dry-run")
+        .action(ArgAction::SetTrue)
+        .conflicts_with("device")
+        .help("Print each colour that would be sent, and send nothing");
     let wait = Arg::new("wait")
         .long("wait")
         .value_name("SECONDS")
@@ -259,8 +273,20 @@ fn cli() -> Command {
     let lights = ArgGroup::new("lights").args(["device", "layout"]);
     let run = Command::new("run")
         .about("Make the devices you name, or the ones in a layout, follow the load until you press Ctrl+C")
-        .args([device, layout, sweep, simulated, wait, notify, port.clone(), dry_run])
-        .group(lights);
+        .args(lights_options())
+        .args([wait, notify, dry_run])
+        .group(lights.clone());
+    let on = Command::new("on")
+        .about("Start `run` with these options now, and each time you log in")
+        .args(lights_options())
+        .group(lights.required(true));
+    let off = Command::new("off").about("Stop it, and don't start it at login any more");
+    let status = Command::new("status").about("Say whether it's on and running, and how");
+    let autostart = Command::new("autostart")
+        .about("Make the lights follow the load after each login, with no terminal open")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommands([on, off, status]);
     let one_device = Arg::new("device")
         .long("device")
         .value_name("NAME")
@@ -286,7 +312,7 @@ fn cli() -> Command {
         .help("The LEDs to light, counted from 0 in the zone, such as `0-7` or `3`");
     let identify = Command::new("identify")
         .about("Light only the LEDs you choose, from blue to red, until you press Ctrl+C")
-        .args([one_device, location, zone, leds, port.clone()]);
+        .args([one_device, location, zone, leds, port()]);
     let file = Arg::new("file")
         .value_name("FILE")
         .required(true)
@@ -296,7 +322,7 @@ fn cli() -> Command {
         .help("The layout, which is a TOML file that says where the LEDs are");
     let check = Command::new("check")
         .about("Say what's wrong with a layout of where the LEDs are, without changing any device")
-        .args([file, port]);
+        .args([file, port()]);
     let skill = Arg::new("skill")
         .long("skill")
         .action(ArgAction::SetTrue)
@@ -308,7 +334,7 @@ fn cli() -> Command {
         .arg(skill)
         .args_conflicts_with_subcommands(true)
         .arg_required_else_help(true)
-        .subcommands([devices, load, run, identify, check])
+        .subcommands([devices, load, run, autostart, identify, check])
 }
 
 /// Reads what `--wait` was given, which is `None` for a wait with no end.
@@ -349,6 +375,9 @@ mod tests {
             known.insert(name.to_owned());
             let options = command.get_arguments().filter_map(|each| each.get_long());
             known.extend(options.map(|option| format!("{name} --{option}")));
+            for inner in command.get_subcommands().filter(|_| name == "autostart") {
+                known.insert(format!("{name} {}", inner.get_name()));
+            }
         }
         for (text, is_manual) in [(MANUAL, true), (include_str!("../../../README.md"), false)] {
             let mut named = BTreeSet::new();
@@ -365,6 +394,7 @@ mod tests {
                     let matches = cli().try_get_matches_from(words.clone()).unwrap();
                     let name = matches.subcommand_name().unwrap_or("alien-light");
                     named.insert(name.to_owned());
+                    named.extend(words.clone().nth(2).map(|inner| format!("{name} {inner}")));
                     let options = words.filter(|word| word.starts_with("--"));
                     named.extend(options.map(|option| format!("{name} {option}")));
                 }

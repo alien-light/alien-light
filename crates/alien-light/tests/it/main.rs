@@ -1,5 +1,7 @@
 //! Runs the built program, with a fake OpenRGB server where it needs one.
 
+#[cfg(unix)]
+mod autostart;
 mod check;
 mod climb;
 mod complete;

@@ -8,6 +8,12 @@ pub(crate) fn clean(text: &str) -> String {
     text.replace(is_risky, "\u{fffd}")
 }
 
+/// Does what [`clean`] does, but keeps the line breaks, and drops blank lines.
+pub(crate) fn clean_lines(text: &str) -> String {
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    lines.map(clean).collect::<Vec<_>>().join("\n")
+}
+
 /// Escapes the risky characters in JSON that `serde_json` wrote, so it still means the same.
 ///
 /// `serde_json` escapes only the control characters below U+0020. So each line break left is part

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::untrusted::clean;
+use crate::untrusted::clean_lines;
 
 /// How long after the start to show that OpenRGB or a device is missing.
 pub(crate) const LATE: Duration = Duration::from_secs(60);
@@ -61,10 +61,10 @@ pub(crate) fn still_waiting(missing: &str) -> String {
 /// Says why `run` ended. The error keeps its own line breaks. Any other unsafe character in it is
 /// replaced, because it can quote a device or a file.
 pub(crate) fn stopped(error: &anyhow::Error) -> String {
-    let error = error.to_string();
-    let lines = error.lines().filter(|line| !line.trim().is_empty());
-    let lines: Vec<_> = lines.map(clean).collect();
-    format!("Alien Light has stopped. {}", lines.join("\n"))
+    format!(
+        "Alien Light has stopped. {}",
+        clean_lines(&error.to_string())
+    )
 }
 
 #[cfg(test)]

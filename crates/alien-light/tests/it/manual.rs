@@ -15,6 +15,7 @@ fn skill_prints_the_manual_and_no_arguments_shows_the_help() {
         "  devices  ",
         "  load ",
         "  run ",
+        "  autostart ",
         "  identify ",
         "  check ",
         "--skill",

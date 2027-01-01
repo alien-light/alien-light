@@ -58,6 +58,8 @@ On Linux, `--notify` also shows a desktop notification when it needs you: if Ope
 alien-light run --layout pc-layout.toml --wait forever --notify
 ```
 
+To have that start by itself at each login, see [Start at login](#start-at-login).
+
 After the PC sleeps, `alien-light run` sets the devices up again at once. 10 seconds later, it asks OpenRGB to look for devices again, as Rescan Devices does in OpenRGB, because some lights work again only after that. They can show another effect for a few seconds, and then they follow the load again.
 
 Only one `alien-light run` or `identify` works at a time, so two can't send different colours to the same lights. A second one changes nothing, says that another copy is running, and ends. If you run OpenRGB on two ports, each port can have one. This covers only your own copies: one that another user runs, or that you run with `sudo` on Linux, isn't stopped.
@@ -67,6 +69,30 @@ Press Ctrl+C to stop. The program tries to turn each device it changed blue, the
 It's been tried on Linux with real devices, but not on Windows. For an AI agent, `alien-light --skill` prints a manual.
 
 Tab can complete the commands, the options, and your devices' names: [docs/tab-completion.md](docs/tab-completion.md) says how to set it up.
+
+### Start at login
+
+On Linux with systemd, `autostart` makes the lights follow the load after each login, with no terminal open:
+
+```sh
+alien-light autostart on --layout pc-layout.toml --sweep y
+alien-light autostart status
+alien-light autostart off
+```
+
+- **`autostart on`** starts `alien-light run` now, and each time you log in. Give it the options you'd give `run`, apart from `--dry-run`, `--wait`, and `--notify`: it always waits for OpenRGB with no end, and shows notifications. It checks the layout first, and a mistake changes nothing. To change the options, run it again with all the ones you want.
+- **`alien-light autostart status`** says whether it's on and running, with which options, and shows its last messages.
+- **`alien-light autostart off`** stops it, which turns the lights blue, and removes it.
+
+It uses the program and the layout from where they are, so run `autostart on` again if you move either one. An edit to the layout counts from the next start. To stop the lights only until your next login, run `systemctl --user stop alien-light`.
+
+It's a systemd user service, `alien-light.service`, in `~/.config/systemd/user`. It starts and stops with `graphical-session.target`, which most desktops start. If yours doesn't, it won't start at login. It runs as you, so don't use `sudo`. If it crashes, it starts again 5 seconds later, and gives up after 3 crashes in a minute.
+
+Alien Light never starts OpenRGB or changes its settings, so set OpenRGB to start at login too. In OpenRGB 1.1, open Settings, then General Settings, and find Start at Login:
+
+1. Turn on Enable Start at Login.
+2. Turn on Start Minimized, so its window stays hidden in the tray.
+3. In Custom Arguments, write "--server", without the quotes, which starts its server.
 
 ## Kudos
 
