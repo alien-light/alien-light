@@ -814,15 +814,17 @@ impl<O: Outside> Run<O> {
 
     /// Asks OpenRGB to detect its devices again, and never asks twice for one sleep once that's
     /// sent. It then waits for the list to settle as if that had changed, so the devices are set up
-    /// again whether OpenRGB does it, refuses, or doesn't answer.
+    /// again whether OpenRGB does it, refuses, or doesn't answer. If someone stops the program
+    /// before it's sent, nothing changes.
     fn rescan(&mut self) -> Result<(), Error> {
         let before = self.client.last_change();
-        let asked = self.client.rescan();
-        if self.client.last_change() != before {
-            self.awake_at = None;
-            self.outside
-                .say("The PC woke up. Rescanning for devices, as some lights need it after sleep.");
+        let asked = self.client.rescan(&self.stop);
+        if self.client.last_change() == before {
+            return self.recover(asked);
         }
+        self.awake_at = None;
+        self.outside
+            .say("The PC woke up. Rescanning for devices, as some lights need it after sleep.");
         if asked.is_ok() {
             self.link = Link::Changed;
             self.changed_at = self.outside.now();
@@ -1996,12 +1998,24 @@ mod tests {
     #[test]
     fn no_rescan_is_asked_for_once_ctrl_c_is_pressed() {
         // It's pressed in the same pause that the rescan falls due.
-        let stop: Event = (12_000, |stage| stage.stop.store(true, Ordering::SeqCst));
-        let (ended, stage, _) = play(&[50.0; 30], Fault::None, &[(2_000, sleep), stop]);
-        assert_eq!(stage.rescans, [0; 0]);
-        // So the devices keep their IDs, and get both blues at once.
-        assert_eq!(stage.sent[12..], [1, 2, 1, 2].map(|id| (12_000, id, IDLE)));
-        assert_eq!((ended, stage.said), (Ok(()), vec![]));
+        let in_pause = |stage: &mut Stage| stage.stop.store(true, Ordering::SeqCst);
+        // Made-up time is so quick that the rescan still has to wait for most of the real 200 ms
+        // since the last change. The news of an event takes the first 20 ms.
+        let in_gap = |stage: &mut Stage| {
+            let stop = Arc::clone(&stage.stop);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(60));
+                stop.store(true, Ordering::SeqCst);
+            });
+        };
+        for stop in [in_pause as fn(&mut Stage), in_gap] {
+            let events = [(2_000, sleep as fn(&mut Stage)), (12_000, stop)];
+            let (ended, stage, _) = play(&[50.0; 30], Fault::None, &events);
+            assert_eq!(stage.rescans, [0; 0]);
+            // So the devices keep their IDs, and get both blues at once.
+            assert_eq!(stage.sent[12..], [1, 2, 1, 2].map(|id| (12_000, id, IDLE)));
+            assert_eq!((ended, stage.said), (Ok(()), vec![]));
+        }
     }
 
     #[test]

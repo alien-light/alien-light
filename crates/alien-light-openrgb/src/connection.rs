@@ -282,11 +282,17 @@ impl Connection {
     ///
     /// This doesn't wait for the answer. OpenRGB answers once it has let go of every device, which
     /// can be slow, and that says nothing about what it finds. The IDs are no use from then on.
-    pub(crate) fn rescan(&mut self) -> Result<(), Error> {
+    ///
+    /// It looks at `stop` after the gap, and sends nothing if that's set. `stop` doesn't end the
+    /// gap early, because that could leave a message half-read.
+    pub(crate) fn rescan(&mut self, stop: &AtomicBool) -> Result<(), Error> {
         let gap = self.last_change().map_or(Duration::ZERO, |last| {
             CHANGE_GAP.saturating_sub(last.elapsed())
         });
         self.read_for(gap)?;
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let sent = self.send(Request::Rescan, 0, &[]);
         self.changed_before = Some(Instant::now());
         self.list.stale = true;

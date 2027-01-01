@@ -134,18 +134,20 @@ impl Client {
     }
 
     /// Asks OpenRGB to detect its devices again, as Rescan Devices does in its window. This waits
-    /// until 200 ms after the last change to any device, but not for OpenRGB's answer.
+    /// until 200 ms after the last change to any device, but not for OpenRGB's answer. If `stop` is
+    /// true by then, it sends nothing, which isn't an error.
     ///
-    /// No change is sent after it until [`Client::devices`] has read the list again, even if
-    /// OpenRGB refuses. The list changes many times while OpenRGB detects devices, so give it time
-    /// to settle with [`Client::wait`] first.
+    /// If this doesn't move [`Client::last_change`], nothing was sent, whatever it returns. Once
+    /// it's sent, no change is until [`Client::devices`] has read the list again, even if OpenRGB
+    /// refuses. The list changes many times while OpenRGB detects devices, so give it time to
+    /// settle with [`Client::wait`] first.
     ///
     /// # Errors
     ///
     /// Returns an error if OpenRGB closes the connection or sends something that breaks its
-    /// protocol. If that doesn't move [`Client::last_change`], nothing was sent.
-    pub fn rescan(&mut self) -> Result<(), Error> {
-        self.0.rescan()
+    /// protocol.
+    pub fn rescan(&mut self, stop: &AtomicBool) -> Result<(), Error> {
+        self.0.rescan(stop)
     }
 
     /// Returns when the last change that was sent to any device was answered, or failed, or when

@@ -1,6 +1,10 @@
 //! What the client sends to change a device, and what it notices while it waits.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
 
 use alien_light_openrgb::{Client, Device, ErrorKind};
 use alien_light_openrgb_fake::{self as fake, FakeServer, Fault, message, sample_devices};
@@ -263,7 +267,7 @@ fn the_gap_holds_on_both_sides_of_a_rescan() {
         let server = FakeServer::start(sample_devices(), fault);
         let (mut client, devices) = connect(&server);
         client.choose_led_mode(&devices[0]).unwrap();
-        client.rescan().unwrap();
+        client.rescan(&AtomicBool::new(false)).unwrap();
         let error = client.set_colour(&devices[0], RED).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ListChanged);
         // The answer to the rescan comes before the list, and isn't taken for the list's.
@@ -276,6 +280,26 @@ fn the_gap_holds_on_both_sides_of_a_rescan() {
             assert!(gap >= GAP, "{gap:?}");
         }
     }
+}
+
+#[test]
+fn a_rescan_stopped_during_the_gap_is_never_sent() {
+    // It would do nothing about a rescan but note it, so only that note could give one away.
+    let server = FakeServer::start(sample_devices(), Fault::Ignored(140));
+    let (mut client, devices) = connect(&server);
+    client.choose_led_mode(&devices[0]).unwrap();
+    let (before, stop) = (client.last_change(), AtomicBool::new(false));
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(GAP / 10);
+            stop.store(true, Ordering::SeqCst);
+        });
+        client.rescan(&stop).unwrap();
+    });
+    assert_eq!(client.last_change(), before);
+    // The list is still good, and the server deals with this after anything sent before it.
+    client.set_colour(&devices[0], RED).unwrap();
+    assert!(server.rescans().is_empty(), "{:?}", server.rescans());
 }
 
 #[test]
