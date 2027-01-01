@@ -8,6 +8,8 @@ mod identify;
 mod listing;
 mod load;
 mod manual;
+#[cfg(unix)]
+mod notify;
 mod one_copy;
 mod readings;
 mod run;

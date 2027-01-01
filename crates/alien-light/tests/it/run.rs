@@ -25,7 +25,7 @@ const IDLE: Option<[u8; 3]> = Some([0x2a, 0x5c, 0xff]);
 
 /// The command `alien-light run`. It always names the fake server's port, because the program's
 /// own default could reach real devices.
-fn run(server: &FakeServer, names: &[&str]) -> Command {
+pub(crate) fn run(server: &FakeServer, names: &[&str]) -> Command {
     let mut command = alien_light();
     command.args(["run", "--port", &server.port().to_string()]);
     for name in names {
@@ -193,12 +193,24 @@ fn a_wrong_wait_is_refused() {
     for (names, extra) in [
         (&["Fan Hub"][..], &["--wait", "601"][..]),
         (&["Fan Hub"], &["--wait", "1.5"]),
+        (&["Fan Hub"], &["--wait", "ever"]),
         (&[], &["--wait", "5"]),
         (&[], &["--wait", "5", "--dry-run", "--layout", "none"]),
     ] {
         let output = ended(run(&server, names).args(extra));
         assert_eq!(output.status.code(), Some(2), "{extra:?}");
     }
+    assert_eq!(server.connections(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn notifications_are_refused_on_windows_with_nothing_sent() {
+    let server = FakeServer::start(sample_devices(), Fault::None);
+    let output = ended(run(&server, &["Fan Hub"]).arg("--notify"));
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.contains("doesn't work on Windows yet"), "{errors}");
+    assert_eq!(output.status.code(), Some(1));
     assert_eq!(server.connections(), 0);
 }
 

@@ -21,6 +21,8 @@ mod layout;
 mod load;
 mod lock;
 mod meter;
+mod notices;
+mod notify;
 mod readings;
 mod run;
 mod sleep;
@@ -42,6 +44,7 @@ use clap::{
     value_parser,
 };
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
+use notify::Notifier;
 use readings::{PATTERNS, SimulatedLoad};
 use target::{Leds, Target};
 
@@ -52,6 +55,8 @@ const MANUAL: &str = include_str!("../SKILL.md");
 
 /// The exit code of `check` for a file that's fine by itself, but wasn't compared with the devices.
 const NOT_COMPARED: u8 = 3;
+/// What `--wait` takes to wait with no end.
+const FOREVER: &str = "forever";
 
 fn main() -> Result<ExitCode> {
     complete::answer();
@@ -107,14 +112,22 @@ fn run_command(matches: &ArgMatches) -> Result<()> {
             let wait = *arguments
                 .get_one("wait")
                 .context("--wait should have a default")?;
-            // It's held until this returns, which is after the lights turn blue.
-            let _lock = lock::take(*port)?;
-            if let Some(file) = layout {
-                return printed(run::climb(*port, wait, file, sweep, simulated, out)?);
+            let notifier = Notifier::new(arguments.get_flag("notify"))?;
+            let follow = || {
+                // It's held until this returns, which is after the lights turn blue.
+                let _lock = lock::take(*port)?;
+                if let Some(file) = layout {
+                    return run::climb(*port, wait, notifier, file, sweep, simulated, out);
+                }
+                let names = arguments.get_many("device").unwrap_or_default();
+                let names: Vec<&String> = names.collect();
+                run::run(*port, wait, notifier, &names, simulated, out)
+            };
+            let ended = follow();
+            if let Err(error) = &ended {
+                notifier.show_last(&notices::stopped(error));
             }
-            let names = arguments.get_many("device").unwrap_or_default();
-            let names: Vec<&String> = names.collect();
-            return printed(run::run(*port, wait, &names, simulated, out)?);
+            return printed(ended?);
         }
         Some(("identify", arguments)) => {
             let port = arguments
@@ -219,19 +232,34 @@ fn cli() -> Command {
             "Follow a simulated load instead of this PC's, to try things out: a whole number from \
              0 to 100, `rise`, `jump`, or `blips`",
         );
-    let seconds = value_parser!(u16).range(..=600);
     let wait = Arg::new("wait")
         .long("wait")
         .value_name("SECONDS")
-        .value_parser(seconds.map(|seconds| Duration::from_secs(seconds.into())))
+        .value_parser(parse_wait)
+        .add(ArgValueCandidates::new(|| {
+            vec![CompletionCandidate::new(FOREVER)]
+        }))
         .default_value("30")
         .requires("lights")
         .conflicts_with("dry-run")
-        .help("How long to wait at the start for OpenRGB and the devices, from 0 to 600 seconds");
+        .help(
+            "How long to wait at the start for OpenRGB and the devices: from 0 to 600 seconds, or \
+             `forever`",
+        );
+    let notify = Arg::new("notify")
+        .long("notify")
+        .action(ArgAction::SetTrue)
+        .requires("lights")
+        .conflicts_with("dry-run")
+        .help(
+            "Also show a desktop notification if OpenRGB or a device is still missing after a \
+             minute, if OpenRGB is lost for 30 seconds, or if an error ends this. It needs \
+             `notify-send`, so it's only for Linux",
+        );
     let lights = ArgGroup::new("lights").args(["device", "layout"]);
     let run = Command::new("run")
         .about("Make the devices you name, or the ones in a layout, follow the load until you press Ctrl+C")
-        .args([device, layout, sweep, simulated, wait, port.clone(), dry_run])
+        .args([device, layout, sweep, simulated, wait, notify, port.clone(), dry_run])
         .group(lights);
     let one_device = Arg::new("device")
         .long("device")
@@ -281,6 +309,15 @@ fn cli() -> Command {
         .args_conflicts_with_subcommands(true)
         .arg_required_else_help(true)
         .subcommands([devices, load, run, identify, check])
+}
+
+/// Reads what `--wait` was given, which is `None` for a wait with no end.
+fn parse_wait(given: &str) -> Result<Option<Duration>, &'static str> {
+    match given.parse::<u16>() {
+        _ if given == FOREVER => Ok(None),
+        Ok(seconds @ 0..=600) => Ok(Some(Duration::from_secs(seconds.into()))),
+        _ => Err("use a whole number of seconds from 0 to 600, or `forever`"),
+    }
 }
 
 /// Checks that printing worked. A reader that closes the pipe early, as `head` does, has seen
@@ -350,11 +387,16 @@ mod tests {
 
     #[test]
     fn the_wait_is_30_seconds_unless_one_is_given() {
-        for (extra, expected) in [(&[][..], 30), (&["--wait", "5"], 5)] {
+        for (extra, seconds) in [
+            (&[][..], Some(30)),
+            (&["--wait", "0"], Some(0)),
+            (&["--wait", "600"], Some(600)),
+            (&["--wait", "forever"], None),
+        ] {
             let arguments = [&["alien-light", "run", "--device", "Hub"], extra].concat();
             let matches = cli().try_get_matches_from(arguments).unwrap();
             let (_, run) = matches.subcommand().unwrap();
-            assert_eq!(run.get_one("wait"), Some(&Duration::from_secs(expected)));
+            assert_eq!(run.get_one("wait"), Some(&seconds.map(Duration::from_secs)));
         }
     }
 
