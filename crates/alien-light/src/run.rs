@@ -70,16 +70,17 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 const MAX_OTHERS: usize = 1024;
 
 /// Makes the named devices follow the load until someone stops the program, then prints how many
-/// colour updates each one got. It's this PC's load, unless there's a simulated one.
+/// colour updates each one got. It's this PC's load, unless there's a simulated one. Without a
+/// `wait`, it waits for the devices with no end.
 pub(crate) fn run(
     port: u16,
-    wait: Duration,
+    wait: Option<Duration>,
     names: &[&String],
     simulated: Option<SimulatedLoad>,
     out: impl Write,
 ) -> Result<io::Result<()>> {
     // Without a name, there's nothing to wait for.
-    let wait = names.first().map_or(Duration::ZERO, |_| wait);
+    let wait = names.first().map_or(Some(Duration::ZERO), |_| wait);
     follow(port, wait, simulated, out, |found, _| {
         Ok(Plan::named(&choose(found, names)?))
     })
@@ -89,7 +90,7 @@ pub(crate) fn run(
 /// through them. A mistake in the layout is an error, and then nothing is sent.
 pub(crate) fn climb(
     port: u16,
-    wait: Duration,
+    wait: Option<Duration>,
     path: &Path,
     sweep: Option<Direction>,
     simulated: Option<SimulatedLoad>,
@@ -106,7 +107,7 @@ pub(crate) fn climb(
 /// [`wait_until_ready`] does with its `check`.
 fn follow(
     port: u16,
-    wait: Duration,
+    wait: Option<Duration>,
     simulated: Option<SimulatedLoad>,
     mut out: impl Write,
     plan: impl Fn(&[Device], &str) -> Result<Plan>,
@@ -150,18 +151,19 @@ impl fmt::Display for Missing {
 
 impl error::Error for Missing {}
 
-/// Connects and lists the devices, until `check` finds nothing missing or `limit` has passed. It
-/// changes nothing. `check` gets the devices, and why there are none, for when there aren't.
+/// Connects and lists the devices, until `check` finds nothing missing or `limit` has passed, if
+/// there is one. It changes nothing. `check` gets the devices, and why there are none, for when there aren't.
 ///
 /// Only a [`Missing`] device and an OpenRGB that isn't there are worth waiting for. Once it's
-/// waiting, OpenRGB can restart, so then a connection that fails or is slow is too.
+/// waiting, OpenRGB can restart, so then a connection that fails or is slow is too. Without a
+/// `limit`, that counts from the first look, because OpenRGB can still be starting at login.
 fn wait_until_ready<T>(
     port: u16,
-    limit: Duration,
+    limit: Option<Duration>,
     outside: &mut impl Outside,
     check: impl Fn(&[Device], &str) -> Result<T>,
 ) -> Result<(Client, Vec<Device>, T)> {
-    let end = outside.now().saturating_add(limit);
+    let end = limit.map(|limit| outside.now().saturating_add(limit));
     let mut connected: Option<Client> = None;
     // The devices that it last said are missing, or nothing for OpenRGB itself.
     let mut said: Option<String> = None;
@@ -182,7 +184,8 @@ fn wait_until_ready<T>(
             Err(error) => {
                 match error.kind() {
                     ErrorKind::NotRunning => {}
-                    ErrorKind::Disconnected | ErrorKind::Timeout if said.is_some() => {}
+                    ErrorKind::Disconnected | ErrorKind::Timeout
+                        if said.is_some() || end.is_none() => {}
                     _ => return Err(explain(error)),
                 }
                 // A mistake that shows without OpenRGB ends this now.
@@ -193,8 +196,8 @@ fn wait_until_ready<T>(
             }
         };
         let looked = outside.now();
-        let left = end.saturating_sub(looked);
-        if left.is_zero() {
+        let left = end.map(|end| end.saturating_sub(looked));
+        if left.is_some_and(|left| left.is_zero()) {
             return Err(error);
         }
         if said.as_ref() != Some(&missing) {
@@ -204,7 +207,7 @@ fn wait_until_ready<T>(
         // When the time is up, it looks once more, even without news of a change.
         let next = looked.saturating_add(LOOK_AGAIN);
         let mut changed = connected.is_none();
-        while outside.now() < end && !(changed && outside.now() >= next) {
+        while end.is_none_or(|end| outside.now() < end) && !(changed && outside.now() >= next) {
             if let Err(error) = outside.pause(connected.as_mut()) {
                 changed = true;
                 // Anything else means the connection is no use, so the next look makes another.
@@ -217,15 +220,18 @@ fn wait_until_ready<T>(
 }
 
 /// Says what `run` is waiting for, which is OpenRGB itself if no device is `missing`.
-fn waiting_for(missing: &str, left: Duration) -> String {
-    let seconds = left.as_secs_f32().ceil();
-    let unit = if seconds > 1.0 { "seconds" } else { "second" };
+fn waiting_for(missing: &str, left: Option<Duration>) -> String {
+    let limit = left.map_or_else(String::new, |left| {
+        let seconds = left.as_secs_f32().ceil();
+        let unit = if seconds > 1.0 { "seconds" } else { "second" };
+        format!(" up to {seconds} {unit}")
+    });
     let what = if missing.is_empty() {
         ". Check that it's running and its server is on. ".to_owned()
     } else {
         format!(" to find:\n  {missing}\n")
     };
-    format!("Alien Light is waiting up to {seconds} {unit} for OpenRGB{what}Press Ctrl+C to stop.")
+    format!("Alien Light is waiting{limit} for OpenRGB{what}Press Ctrl+C to stop.")
 }
 
 /// Returns a flag that's set when someone stops the program. It can be made only once.
@@ -1327,14 +1333,21 @@ mod tests {
     /// Waits up to 30 made-up seconds for the devices One and Two to join `known`. Returns the
     /// error, if there is one, and what happened.
     fn wait_for(known: Vec<Device>, events: &[Event]) -> (Option<String>, Stage) {
-        let mut stage = Stage::new(FakeServer::start(known, Fault::None), events, false);
+        let server = FakeServer::start(known, Fault::None);
+        wait_on(server, Some(Duration::from_secs(30)), events)
+    }
+
+    /// Does what [`wait_for`] does, for as long as `limit`.
+    fn wait_on(
+        server: FakeServer,
+        limit: Option<Duration>,
+        events: &[Event],
+    ) -> (Option<String>, Stage) {
+        let mut stage = Stage::new(server, events, false);
         let names = ["One", "Two"].map(str::to_owned);
-        let ready = wait_until_ready(
-            stage.server.port(),
-            Duration::from_secs(30),
-            &mut stage,
-            |found, _| choose(found, &names.each_ref()),
-        );
+        let ready = wait_until_ready(stage.server.port(), limit, &mut stage, |found, _| {
+            choose(found, &names.each_ref())
+        });
         // This closes the connection, which the server waits for.
         let error = ready.map(drop).err().map(|error| error.to_string());
         let changes = stage.server.changes();
@@ -1403,6 +1416,33 @@ mod tests {
         let error = error.unwrap();
         assert!(error.starts_with("Two has no LEDs"), "{error}");
         assert_eq!((stage.milliseconds(), stage.said.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_wait_with_no_end_lasts_for_hours_and_names_no_time() {
+        let hours: Event = (7_200_000, |stage| {
+            stage.server.set_devices(list(&[(1, "One"), (2, "Two")]));
+        });
+        let server = FakeServer::start(list(&[(1, "One")]), Fault::None);
+        let (error, stage) = wait_on(server, None, &[hours]);
+        assert_eq!(error, None);
+        let ended = stage.milliseconds();
+        assert!((7_200_000..=7_201_000).contains(&ended), "{ended}");
+        let expected = "Alien Light is waiting for OpenRGB to find:\n  Two\nPress Ctrl+C to stop.";
+        assert_eq!(stage.said, [expected]);
+    }
+
+    #[test]
+    fn only_a_wait_with_no_end_forgives_a_first_look_that_openrgb_cuts_off() {
+        let mend: Event = (3_000, |stage| stage.server.set_fault(Fault::None));
+        for (limit, expected) in [(Some(Duration::from_secs(30)), 0), (None, 3_000)] {
+            // OpenRGB closes the connection when it's asked for its list.
+            let closes = Fault::Raw(0, Vec::new());
+            let server = FakeServer::start(list(&[(1, "One"), (2, "Two")]), closes);
+            let (error, stage) = wait_on(server, limit, &[mend]);
+            assert_eq!(error.is_some(), limit.is_some(), "{error:?}");
+            assert_eq!(stage.milliseconds(), expected, "{:?}", stage.said);
+        }
     }
 
     /// Each time in `sent` that a device got its mode, and then its colour in the same turn.

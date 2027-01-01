@@ -83,6 +83,8 @@ fn commands_and_options_are_offered_in_each_shell() {
         assert_eq!(offered(shell, &["run", "--wa"]), ["--wait"], "{shell}");
         let directions = offered(shell, &["run", "--sweep", ""]);
         assert_eq!(directions, ["x", "-x", "y", "-y"], "{shell}");
+        let waits = offered(shell, &["run", "--wait", ""]);
+        assert_eq!(waits, ["forever"], "{shell}");
     }
 }
 

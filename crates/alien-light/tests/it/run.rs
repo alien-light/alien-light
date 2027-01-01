@@ -193,6 +193,7 @@ fn a_wrong_wait_is_refused() {
     for (names, extra) in [
         (&["Fan Hub"][..], &["--wait", "601"][..]),
         (&["Fan Hub"], &["--wait", "1.5"]),
+        (&["Fan Hub"], &["--wait", "ever"]),
         (&[], &["--wait", "5"]),
         (&[], &["--wait", "5", "--dry-run", "--layout", "none"]),
     ] {

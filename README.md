@@ -50,7 +50,7 @@ alien-light run --layout pc-layout.toml --simulate-load rise
     - `jump` goes from 0 to 100 after a second, then changes over every 8 seconds.
     - `blips` is an idle PC with small bumps.
 
-You can start OpenRGB and `alien-light run` in either order. With `--device` or `--layout`, it waits up to 30 seconds for OpenRGB to find the devices, and `--wait` changes that, from 0 to 600 seconds.
+You can start OpenRGB and `alien-light run` in either order. With `--device` or `--layout`, it waits up to 30 seconds for OpenRGB to find the devices, and `--wait` changes that, from 0 to 600 seconds. To keep waiting with no end, give `--wait` the word `forever`.
 
 After the PC sleeps, `alien-light run` sets the devices up again at once. 10 seconds later, it asks OpenRGB to look for devices again, as Rescan Devices does in OpenRGB, because some lights work again only after that. They can show another effect for a few seconds, and then they follow the load again.
 
