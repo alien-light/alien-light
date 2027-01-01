@@ -12,7 +12,9 @@ use crate::{
     alien_light,
     check::{in_file, layout, point},
     complete::offered,
-    ended, first_lines, printed, wait_until,
+    ended, first_lines, printed,
+    readings::NOTE,
+    wait_until,
 };
 
 /// The variable that names the folder for lock files.
@@ -22,7 +24,9 @@ pub(crate) const FOLDER: &str = if cfg!(windows) {
     "XDG_RUNTIME_DIR"
 };
 
-const RUN: &str = "run|--device|Fan Hub";
+// These simulate the load, because reading the real one can say that there's no GPU.
+const RUN: &str = "run|--device|Fan Hub|--simulate-load|50";
+const DRY_RUN: &str = "run|--dry-run|--simulate-load|50";
 /// It waits for a device that never comes, so it never changes anything.
 const WAITS: &str = "run|--device|Later";
 const IDENTIFY: &str = "identify|--device|Fan Hub|--zone|Inner ring|--leds|0";
@@ -103,7 +107,7 @@ fn a_copy_on_another_port_works() {
 fn a_command_that_changes_nothing_works_beside_a_run() {
     let server = FakeServer::start(sample_devices(), Fault::None);
     let child = lit(&server, &mut copy(&server, RUN));
-    assert_eq!(first_lines(&mut copy(&server, "run|--dry-run"), 1).1, "");
+    assert_eq!(first_lines(&mut copy(&server, DRY_RUN), 1).1, NOTE);
     kill(child);
 
     // The fake server answers one client at a time, so now this test holds the lock instead.
@@ -118,12 +122,16 @@ fn a_command_that_changes_nothing_works_beside_a_run() {
         let file = file.to_str().unwrap();
         printed(ended(&mut copy(&server, "devices")));
         printed(ended(&mut copy(&server, &format!("check|{file}"))));
-        let dry_run = format!("run|--dry-run|--layout|{file}");
-        assert_eq!(first_lines(&mut copy(&server, &dry_run), 1).1, "");
+        let dry_run = format!("{DRY_RUN}|--layout|{file}");
+        assert_eq!(first_lines(&mut copy(&server, &dry_run), 1).1, NOTE);
     });
     // These have no port. Without a folder, they'd say so if they tried to take a lock.
     for argument in ["load", "--skill"] {
-        printed(ended(alien_light().env(FOLDER, "").arg(argument)));
+        let output = ended(alien_light().env(FOLDER, "").arg(argument));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{errors}");
+        // `load` reads the real load, so it can still say that there's no GPU.
+        assert!(!errors.contains("another copy"), "{errors}");
     }
     let port = server.port().to_string();
     let names = offered("fish", &["run", "--port", &port, "--device", ""]);
@@ -177,6 +185,7 @@ fn without_a_usable_folder_it_says_so_in_one_line_and_lights_the_leds() {
         for arguments in [RUN, IDENTIFY] {
             let server = FakeServer::start(sample_devices(), Fault::None);
             let errors = kill(lit(&server, copy(&server, arguments).env(FOLDER, &folder)));
+            let errors = errors.replace(NOTE, "");
             assert!(errors.starts_with("Alien Light can't tell"), "{errors}");
             assert!(errors.contains(reason), "{errors}");
             assert_eq!(errors.lines().count(), 1, "{errors}");
