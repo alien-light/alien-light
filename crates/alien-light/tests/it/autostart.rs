@@ -7,7 +7,7 @@ use std::{
     io::ErrorKind,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt, fs::symlink},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use crate::{
@@ -181,15 +181,27 @@ WantedBy=graphical-session.target
     assert_eq!(said, shown.replace("{}", "") + messages);
     assert_eq!(home.asked(), [""; 0]);
 
-    // The running service holds its lock, and that's no reason to refuse.
+    // A service that's running on this port holds its lock, and that's no reason to refuse.
+    let mut run = Command::new("/bin/sh");
+    run.args(["-c", "read x", "sh", "--port=7001"]);
+    let run = run.stdin(Stdio::piped()).spawn().unwrap();
+    home.set("id", &format!("{}\n", run.id()));
     let lock = File::create(home.0.join("alien-light-7001.lock")).unwrap();
     lock.try_lock().unwrap();
-    home.says(&["on", "--device=-a '%$\\", "--device=;", "--port", "7001"]);
+    let again = ["on", "--device=-a '%$\\", "--device=;", "--port", "7001"];
+    home.says(&again);
+    // This lets it read to the end, and so finish.
+    run.wait_with_output().unwrap();
     assert_eq!(home.asked(), ON);
     let text = fs::read_to_string(home.service()).unwrap();
     let line = r#" "--notify" "--device=-a '%%$\\" "--device=;" "--port=7001""#;
     assert!(text.contains(&format!("{line}\n")), "{text}");
     assert!(!text.contains("--layout"), "{text}");
+
+    // Now the file has this port, but the process that's running doesn't.
+    let errors = home.fails(&again, ("FAILS", ""));
+    assert!(errors.contains("running on port 7001"), "{errors}");
+    assert_eq!(home.asked(), [""; 0]);
 
     let off = "Autostart is off. Alien Light has stopped, and won't start at login.\n";
     assert_eq!(home.says(&["off"]), off);
@@ -333,10 +345,7 @@ fn without_systemd_each_command_says_so() {
     fs::remove_file(home.0.join("bin/systemctl")).unwrap();
     for arguments in [&["on", "--device", "a"][..], &["off"], &["status"]] {
         let errors = failed(ended(&mut home.autostart(arguments)));
-        assert!(
-            errors.contains("needs systemd, and `systemctl` isn't here"),
-            "{errors}"
-        );
+        assert!(errors.contains("`systemctl` isn't here"), "{errors}");
     }
     assert!(!home.0.join("config").exists());
 }

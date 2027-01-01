@@ -40,13 +40,15 @@ pub(crate) fn on(arguments: &ArgMatches) -> Result<String> {
     if let Some(layout) = arguments.get_one::<PathBuf>("layout") {
         check::alone(layout)?;
     }
-    let words = command(&env::current_exe()?, arguments)?;
-    let text = unit(&words)?;
+    let text = unit(&command(&env::current_exe()?, arguments)?)?;
     let port = *arguments
         .get_one("port")
         .context("--port should have a default")?;
-    // A running service holds the lock itself. Otherwise, this lets go of it at once.
-    if service.id == 0 && lock::take(port).is_err() {
+    // The service holds the lock itself if it's running on this port. Its file can't say so, because
+    // that can have newer options than the process. Otherwise, this lets go of the lock at once.
+    let running = fs::read_to_string(format!("/proc/{}/cmdline", service.id)).unwrap_or_default();
+    let is_ours = running.contains(&format!("\0--port={port}\0"));
+    if !is_ours && lock::take(port).is_err() {
         bail!(
             "Another copy of Alien Light is already running on port {port}, and autostart didn't \
              start it. Nothing has changed. Press Ctrl+C where it's running, then run this again."
@@ -113,10 +115,7 @@ pub(crate) fn status() -> Result<String> {
     let arguments = "--user --quiet --no-pager --no-hostname --lines=10 --unit";
     let arguments: Vec<_> = arguments.split(' ').chain([SERVICE]).collect();
     let messages = ask("journalctl", &arguments, LIMIT).unwrap_or_else(|error| error.to_string());
-    let description = describe(&file);
-    Ok(format!(
-        "{state}\n{description}Last messages:\n{messages}\n"
-    ))
+    Ok(state + "\n" + &describe(&file) + "Last messages:\n" + &messages + "\n")
 }
 
 /// What's known about the service.
@@ -369,10 +368,7 @@ mod tests {
         let started = Instant::now();
         let error = ask("sleep", &["20"], Duration::from_secs(1)).unwrap_err();
         assert_eq!(error.to_string(), "`sleep` took longer than 1 seconds.");
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            started.elapsed()
-        );
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(10), "{took:?}");
     }
 }
