@@ -50,7 +50,7 @@ The system lets go of the lock when the program ends, even if it crashes. So the
 
 ## Start at login
 
-This needs Linux with systemd. Elsewhere, or if systemd doesn't answer for the person's login, each command says so, changes nothing, and exits with 1. On Linux without systemd, the person can have their desktop start `alien-light run --layout pc-layout.toml --wait forever --notify` at login instead.
+This needs Linux with systemd. Elsewhere, or if systemd doesn't answer for the person's login, each command says so, changes nothing, and exits with 1. On Linux without systemd, the person can have their desktop start `alien-light run --layout /home/you/pc-layout.toml --wait forever --notify` at login instead. Give them the layout's full path, and the program's if the desktop can't find it, because the desktop can start it in another folder and with another `PATH`.
 
 - `alien-light autostart on --layout pc-layout.toml --sweep y` controls the lights now, and after each login, by starting `run` with those options. It takes `--device`, `--layout`, `--sweep`, `--simulate-load`, and `--port`, as `run` does, and needs `--device` or `--layout`. It always adds `--notify`, and `--wait` with `forever`. Running it again replaces all the options, and restarts the lights with the new ones.
 - It checks the layout as `check` does without OpenRGB, and a mistake changes nothing. A mistake that shows only against the devices ends the service later, so look at the status.
