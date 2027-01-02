@@ -46,7 +46,8 @@ pub(crate) fn on(arguments: &ArgMatches) -> Result<String> {
     let text = unit(&command(&env::current_exe()?, arguments, port)?)?;
     // The service holds the lock itself if it's running on this port. Its file can't say so, because
     // that can have newer options than the process. Otherwise, this lets go of the lock at once.
-    let running = fs::read_to_string(format!("/proc/{}/cmdline", service.id)).unwrap_or_default();
+    let process = Path::new("/proc").join(service.id.to_string());
+    let running = fs::read_to_string(process.join("cmdline")).unwrap_or_default();
     let is_ours = running.contains(&format!("\0--port={port}\0"));
     if !is_ours && lock::take(port).is_err() {
         bail!(

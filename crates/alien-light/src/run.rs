@@ -1652,8 +1652,7 @@ mod tests {
     #[test]
     fn a_hung_or_missing_notifier_does_not_hold_up_the_colours() {
         let hung: Event = (0, |stage| {
-            let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hung-notify-send.sh");
-            stage.terminal.notifier = Notifier(Some(program));
+            stage.terminal.notifier = Notifier(Some("tests/hung-notify-send.sh"));
         });
         let missing: Event = (0, |stage| {
             stage.terminal.notifier = Notifier(Some("no-such"))
