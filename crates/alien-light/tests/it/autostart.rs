@@ -26,6 +26,11 @@ echo "$*" >> log
 read -r id < id
 read -r enabled < enabled
 [ "$2" = "$FAILS" ] || [ -e gone ] && { printf 'No \033 bus\n' >&2; exit 1; }
+if [ "$3 $4" = '--property=ActiveState graphical-session.target' ]; then
+    echo "ActiveState=$DESKTOP"
+    [ "$DESKTOP" ]
+    exit
+fi
 case $2 in
     show) printf '%s\n' "MainPID=$id" "FragmentPath=$FRAGMENT" "UnitFileState=$enabled" ;;
     enable) echo enabled > enabled ;;
@@ -85,6 +90,7 @@ impl Home {
         command.env("HOME", &self.0).env("STATE", &self.0);
         command.env("XDG_CONFIG_HOME", self.0.join("config"));
         command.env("XDG_RUNTIME_DIR", &self.0);
+        command.env("DESKTOP", "active");
         command.env_remove("DBUS_SESSION_BUS_ADDRESS");
         command.env_remove("SUDO_UID");
         command
@@ -106,7 +112,7 @@ impl Home {
     fn asked(&self) -> Vec<String> {
         let log = self.get("log");
         self.set("log", "");
-        let asked = log.lines().filter(|line| *line != SHOW);
+        let asked = log.lines().filter(|line| !line.starts_with("--user show "));
         let asked = asked.map(|line| line.strip_prefix("--user ").unwrap());
         let asked = asked.map(|line| line.replace("alien-light.service", "it"));
         asked.collect()
@@ -331,6 +337,26 @@ fn a_step_that_fails_says_what_is_in_use_now() {
     let errors = home.fails(&["off"], ("FAILS", "disable"));
     assert!(errors.ends_with(&format!("\n{stopped}\n")), "{errors}");
     assert!(home.service().exists());
+}
+
+#[test]
+fn on_says_if_the_desktop_may_not_start_it_at_login() {
+    let home = Home::new("desktop");
+    let running = "Autostart is on, and its service is running.";
+    let may_not = "But it may not start at login, because this desktop doesn't tell systemd when \
+                   it's ready. See https://github.com/alien-light/alien-light#start-at-login for \
+                   what to do.";
+    // The stand-in fails if this is empty.
+    for (desktop, expected) in [
+        ("inactive", may_not),
+        ("activating", "It starts each time you log in."),
+        ("", "It starts each time you log in."),
+    ] {
+        let mut on = home.autostart(&["on", "--device=a"]);
+        let said = printed(ended(on.env("DESKTOP", desktop)));
+        let expected = format!("{running} {expected}\nProgram: ");
+        assert!(said.starts_with(&expected), "{said}");
+    }
 }
 
 #[test]

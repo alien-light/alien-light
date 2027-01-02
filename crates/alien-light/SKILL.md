@@ -60,7 +60,7 @@ This needs Linux with systemd. Elsewhere, or if systemd doesn't answer for the p
 
 It writes `alien-light.service` in systemd's user folder, `~/.config/systemd/user`, and never touches a file or a link there that it didn't write. Don't edit the file, or use `sudo`. It can't use a name or a path with a line break or another control character, a path that isn't UTF-8, or a program whose own path has a quote or a backslash.
 
-The service starts and stops with `graphical-session.target`, which some desktops don't start. It doesn't start OpenRGB, so the person has to set OpenRGB to start at login with its server on. The README says how. If `run` ends with an error that it reports itself, the service stays stopped. After a crash, it starts again 5 seconds later, and gives up after 3 crashes in a minute.
+The service starts and stops with `graphical-session.target`, which some desktops don't start. If this one hasn't, `autostart on` still exits with 0, but says that the service may not start at login. Then suggest `alien-light autostart off`, and the command above for Linux without systemd. It doesn't start OpenRGB, so the person has to set OpenRGB to start at login with its server on. The README says how. If `run` ends with an error that it reports itself, the service stays stopped. After a crash, it starts again 5 seconds later, and gives up after 3 crashes in a minute.
 
 ## What `run` does by itself
 

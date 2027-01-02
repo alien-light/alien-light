@@ -24,6 +24,8 @@ use crate::{
 };
 
 const SERVICE: &str = "alien-light.service";
+/// What desktops start in systemd once they're ready. The service starts and stops with it.
+const DESKTOP: &str = "graphical-session.target";
 /// The first line of each file that this writes. A file without it is someone else's.
 const MARKER: &str =
     "# Written by `alien-light autostart on`. `alien-light autostart off` removes it.\n";
@@ -86,9 +88,17 @@ pub(crate) fn on(arguments: &ArgMatches) -> Result<String> {
     if !service.is_on || service.id == 0 {
         bail!("{state} `alien-light autostart status` shows its last messages.");
     }
+    // Some desktops never start this target, and so never start the service.
+    let desktop = systemctl(&["show", "--property=ActiveState", DESKTOP]);
+    let login = if desktop.is_ok_and(|state| state.trim() == "ActiveState=inactive") {
+        "But it may not start at login, because this desktop doesn't tell systemd when it's ready. \
+         See https://github.com/alien-light/alien-light#start-at-login for what to do."
+    } else {
+        "It starts each time you log in."
+    };
     let description = describe(&text);
     Ok(format!(
-        "{state} It starts each time you log in.\n{description}To turn it off, run `alien-light \
+        "{state} {login}\n{description}To turn it off, run `alien-light \
          autostart off`.\n"
     ))
 }
@@ -292,8 +302,8 @@ fn unit(words: &[String]) -> Result<String> {
          # {notes}\n\
          [Unit]\n\
          Description=Alien Light, which controls the lights\n\
-         PartOf=graphical-session.target\n\
-         After=graphical-session.target\n\
+         PartOf={DESKTOP}\n\
+         After={DESKTOP}\n\
          StartLimitIntervalSec=60\n\
          StartLimitBurst=3\n\
          \n\
@@ -306,7 +316,7 @@ fn unit(words: &[String]) -> Result<String> {
          RestartPreventExitStatus=1 2\n\
          \n\
          [Install]\n\
-         WantedBy=graphical-session.target\n"
+         WantedBy={DESKTOP}\n"
     ))
 }
 
