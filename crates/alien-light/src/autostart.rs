@@ -72,8 +72,14 @@ pub(crate) fn on(arguments: &ArgMatches) -> Result<String> {
     }
     // This doesn't say that it works before it has had time to fail.
     thread::sleep(SETTLED);
-    let Ok(service) = Service::find() else {
-        bail!("The new options are saved. {}", state_now(0));
+    let service = match Service::find() {
+        Ok(service) => service,
+        // What's around the cause says that nothing has changed, which isn't true by now.
+        Err(error) => bail!(
+            "{}\nThe new options are saved. Run `alien-light autostart status` to see whether \
+             autostart is on now.",
+            error.root_cause()
+        ),
     };
     let state = service.state();
     if !service.is_on || service.id == 0 {

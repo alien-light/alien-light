@@ -25,7 +25,7 @@ cd "$STATE" || exit 9
 echo "$*" >> log
 read -r id < id
 read -r enabled < enabled
-[ "$2" = "$FAILS" ] && { printf 'No \033 bus\n' >&2; exit 1; }
+[ "$2" = "$FAILS" ] || [ -e gone ] && { printf 'No \033 bus\n' >&2; exit 1; }
 case $2 in
     show) printf '%s\n' "MainPID=$id" "FragmentPath=$FRAGMENT" "UnitFileState=$enabled" ;;
     enable) echo enabled > enabled ;;
@@ -34,6 +34,7 @@ case $2 in
     restart)
         echo $((id + 1)) > id
         [ "$FAILS" = late ] && exit 1
+        [ "$FAILS" = after ] && : > gone
         if [ "$FAILS" = soon ]; then (/bin/sleep 1; echo 0 > id) > /dev/null 2>&1 & fi ;;
 esac
 "#;
@@ -318,6 +319,15 @@ fn a_step_that_fails_says_what_is_in_use_now() {
     let hint = "`alien-light autostart status` shows its last messages.";
     let stopped = "Autostart is on, and its service isn't running.";
     assert_eq!(errors, format!("Error: {stopped} {hint}\n"));
+    // systemd stops answering once it has started this one.
+    let errors = home.fails(&on, ("FAILS", "after"));
+    let expected = format!(
+        "Error: `systemctl {SHOW}` failed: No \u{fffd} bus\nThe new options are saved. Run \
+         `alien-light autostart status` to see whether autostart is on now.\n"
+    );
+    assert_eq!(errors, expected);
+    fs::remove_file(home.0.join("gone")).unwrap();
+    home.set("id", "0\n");
     let errors = home.fails(&["off"], ("FAILS", "disable"));
     assert!(errors.ends_with(&format!("\n{stopped}\n")), "{errors}");
     assert!(home.service().exists());
