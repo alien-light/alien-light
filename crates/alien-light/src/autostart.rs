@@ -9,7 +9,7 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{self, Path, PathBuf},
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
@@ -217,8 +217,10 @@ fn state_now(old: u32) -> String {
 /// Writes a whole new file, and then puts it in place of the old one, so there's never half of one.
 fn replace(path: &Path, text: &str) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap_or(path))?;
-    // systemd ignores a file with this ending. One could be left from a crash.
-    let new = path.with_extension("service.new");
+    // Each copy of the program writes its own file, so two at once can't mix theirs up. systemd
+    // ignores one with this ending, so one left from a crash does no harm. It stays until a copy
+    // with the same process ID replaces it, or someone removes it.
+    let new = path.with_extension(format!("service.{}.new", process::id()));
     let _ = fs::remove_file(&new);
     let mut file = File::create_new(&new)?;
     let written = file

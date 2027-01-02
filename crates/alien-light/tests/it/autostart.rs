@@ -334,6 +334,34 @@ fn a_step_that_fails_says_what_is_in_use_now() {
 }
 
 #[test]
+fn two_at_once_never_share_an_unfinished_file() {
+    let home = Home::new("together");
+    let folder = home.service().parent().unwrap().to_owned();
+    fs::create_dir_all(&folder).unwrap();
+    let other = folder.join("alien-light.service.0.new");
+    fs::write(&other, "not finished").unwrap();
+    let all: Vec<_> = (7010..7030)
+        .map(|port| {
+            let mut on = home.autostart(&["on", "--device=a", &format!("--port={port}")]);
+            // This ends each one soon after it has written the file.
+            on.env("FAILS", "daemon-reload").stdout(Stdio::piped());
+            on.stderr(Stdio::piped()).spawn().unwrap()
+        })
+        .collect();
+    for on in all {
+        let errors = failed(on.wait_with_output().unwrap());
+        assert!(errors.contains("The new options are saved."), "{errors}");
+    }
+    let text = fs::read_to_string(home.service()).unwrap();
+    assert!(
+        text.ends_with("WantedBy=graphical-session.target\n"),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(other).unwrap(), "not finished");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+}
+
+#[test]
 fn status_says_if_the_program_or_the_layout_is_gone() {
     let home = Home::new("gone");
     let program = linked(&home, "other");
