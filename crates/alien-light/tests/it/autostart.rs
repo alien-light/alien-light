@@ -190,7 +190,7 @@ WantedBy=graphical-session.target
     home.set("id", &format!("{}\n", run.id()));
     let lock = File::create(home.0.join("alien-light-7001.lock")).unwrap();
     lock.try_lock().unwrap();
-    let again = ["on", "--device=-a '%$\\", "--device=;", "--port", "7001"];
+    let again = ["on", "--device=-a '%$\\", "--device=;", "--port", "07001"];
     home.says(&again);
     // This lets it read to the end, and so finish.
     run.wait_with_output().unwrap();

@@ -40,10 +40,10 @@ pub(crate) fn on(arguments: &ArgMatches) -> Result<String> {
     if let Some(layout) = arguments.get_one::<PathBuf>("layout") {
         check::alone(layout)?;
     }
-    let text = unit(&command(&env::current_exe()?, arguments)?)?;
     let port = *arguments
         .get_one("port")
         .context("--port should have a default")?;
+    let text = unit(&command(&env::current_exe()?, arguments, port)?)?;
     // The service holds the lock itself if it's running on this port. Its file can't say so, because
     // that can have newer options than the process. Otherwise, this lets go of the lock at once.
     let running = fs::read_to_string(format!("/proc/{}/cmdline", service.id)).unwrap_or_default();
@@ -234,7 +234,7 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// The command that the service runs, with full paths, because it starts in another folder.
-fn command(program: &Path, arguments: &ArgMatches) -> Result<Vec<String>> {
+fn command(program: &Path, arguments: &ArgMatches, port: u16) -> Result<Vec<String>> {
     // Linux names a program that's been deleted or replaced, but it isn't there.
     if !program.is_file() {
         bail!("This program's file has moved or been replaced. Run this again, with the new one.");
@@ -260,6 +260,8 @@ fn command(program: &Path, arguments: &ArgMatches) -> Result<Vec<String>> {
         for value in arguments.get_raw(name).unwrap_or_default() {
             let value = match name {
                 "layout" => path::absolute(value)?,
+                // `on` looks for the port in this form, so `06742` is saved as `6742`.
+                "port" => port.to_string().into(),
                 _ => value.into(),
             };
             // Joined by `=`, a value that starts with `-` can't be taken for an option.
