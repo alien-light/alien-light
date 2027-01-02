@@ -102,6 +102,7 @@ The code is GPL-3.0-or-later.
 
 ## Pull requests
 
+- **Branch:** name it after its commit's Conventional Commits type, then a slash and a short kebab-case slug, such as `feat/fade-colours`. A worktree that `heelr run start --worktree` makes keeps the run's name, which can't hold a slash. Settle the name before you open the pull request, because renaming the branch of an open one closes it.
 - **Before you open one:** run `just verify`, and read your change against [REVIEW.md](REVIEW.md).
 - **Title:** follow [Conventional Commits](https://www.conventionalcommits.org), in lowercase, such as `feat(engine): fade between colours`.
 - **Description:** use two sections, `## What changed` and `## Why`. End the first with the checks you ran and what came of them. Keep it under about 200 words, without tables, checkboxes, or inline links, because it becomes the commit message. End with a `Closes: #<number>` or `Refs: #<number>` line for each related issue. When the work belongs to a roadmap item, add a line that names it, such as `Roadmap: load-glow`.
