@@ -71,8 +71,8 @@ fn an_error_is_shown_once_as_plain_text_and_printed_as_before() {
     let quiet = ended(stand_in.quiet(&server, &["None"]).args(["--wait", "0"]));
     assert_eq!(output, quiet);
     let (_, shown) = stand_in.shown().unwrap();
-    let expected = "--\nAlien Light\nAlien Light has stopped. No device is named None, so nothing \
-                    has changed. Use a name exactly as it's listed. OpenRGB has found:\n  \
+    let expected = "--app-name=Alien Light\n--\nAlien Light has stopped\nNo device is named \
+                    None, so nothing has changed. Use a name exactly as it's listed. OpenRGB has found:\n  \
                     -u &lt;b&gt;A&amp;B&lt;/b&gt; \\\\x41\\\\n\u{fffd}end\n";
     assert_eq!(shown, expected);
     assert_eq!(output.status.code(), Some(1));
@@ -90,7 +90,7 @@ fn a_mistake_or_another_copy_is_shown_and_a_wrong_argument_or_a_stop_is_not() {
         assert_eq!(ended(&mut command).status.code(), Some(1));
     });
     let (_, shown) = stand_in.shown().unwrap();
-    assert!(shown.contains("Alien Light has stopped. "), "{shown}");
+    assert!(shown.contains("\nAlien Light has stopped\n"), "{shown}");
     fs::remove_file(&stand_in.shown).unwrap();
 
     let mut first = stand_in.run(&server, &["Fan Hub"]).spawn().unwrap();

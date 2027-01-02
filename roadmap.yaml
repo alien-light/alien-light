@@ -58,13 +58,13 @@
   when: done
   done-when: With one option, load runs along the lowest LEDs from one end to the other, climbs, and runs back along the highest ones. Without it, load climbs as before
 
-# Now
-
 - id: autostart
   title: Start with the PC
   why: It has to be started by hand after each restart, and its news shows only in a terminal
-  when: now
-  done-when: After a restart and a login, the lights follow the load with no terminal open
+  when: done
+  done-when: After a restart and a login, Alien Light controls the lights with no terminal open
+
+# Now
 
 # Next
 

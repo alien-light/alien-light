@@ -108,6 +108,8 @@ fn device_names_are_offered_and_nothing_is_changed() {
     let port = server.port().to_string();
     let words = ["run", "--port", &port, "--device", ""];
     assert_eq!(offered("fish", &words), ["Fan Hub", "Desk Lamp"]);
+    let words = ["autostart", "on", "--port", &port, "--device", ""];
+    assert_eq!(offered("fish", &words), ["Fan Hub", "Desk Lamp"]);
     let equals = format!("--port={port}");
     assert_eq!(
         offered("fish", &["run", &equals, "--device="]),

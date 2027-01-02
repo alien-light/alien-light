@@ -29,7 +29,8 @@ pub(crate) fn take(port: u16) -> Result<Option<File>> {
             Ok((Ok(()), file)) => return Ok(Some(file)),
             Ok((Err(TryLockError::WouldBlock), _)) => bail!(
                 "Another copy of Alien Light is already running on port {port}. To stop it, press \
-                 Ctrl+C where it's running."
+                 Ctrl+C where it's running, or run `alien-light autostart off` if it starts at \
+                 login."
             ),
             Ok((Err(TryLockError::Error(error)), _)) | Err(error) => {
                 format!("It can't use its lock file, {}: {error}", path.display())

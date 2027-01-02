@@ -11,6 +11,8 @@ use std::{
 
 use anyhow::{Result, bail};
 
+use crate::notices::Notice;
+
 /// The program that shows them, which is looked for on the `PATH`.
 const PROGRAM: &str = "notify-send";
 /// How long the program gets before it's ended, so hung ones never pile up.
@@ -34,13 +36,15 @@ impl Notifier {
         Ok(Self(wanted.then_some(PROGRAM)))
     }
 
-    /// Starts to show `text` if that's wanted, and returns at once. A thread of its own runs the
+    /// Starts to show `notice` if that's wanted, and returns at once. A thread of its own runs the
     /// program and waits for it, so a slow one holds nothing up, and one that has ended doesn't
     /// stay as a zombie.
-    pub(crate) fn show(self, text: &str) -> Option<JoinHandle<()>> {
+    pub(crate) fn show(self, notice: &Notice) -> Option<JoinHandle<()>> {
         let mut command = Command::new(self.0?);
+        // Without this, the desktop labels it "Notify Send".
+        command.arg("--app-name=Alien Light");
         // After `--`, nothing is read as an option.
-        command.args(["--", "Alien Light", &plain(text)]);
+        command.args(["--", notice.title, &plain(&notice.text)]);
         command.stdin(Stdio::null());
         command.stdout(Stdio::null()).stderr(Stdio::null());
         let run = move || {
@@ -58,10 +62,10 @@ impl Notifier {
         thread::Builder::new().spawn(run).ok()
     }
 
-    /// Shows `text`, and waits for that for up to [`LIMIT`], because systemd can end what a service
-    /// started as soon as the service itself ends.
-    pub(crate) fn show_last(self, text: &str) {
-        if let Some(showing) = self.show(text) {
+    /// Shows `notice`, and waits for that for up to [`LIMIT`], because systemd can end what a
+    /// service started as soon as the service itself ends.
+    pub(crate) fn show_last(self, notice: &Notice) {
+        if let Some(showing) = self.show(notice) {
             let _ = showing.join();
         }
     }

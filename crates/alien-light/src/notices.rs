@@ -3,16 +3,41 @@
 
 use std::time::Duration;
 
-use crate::untrusted::clean;
+use crate::untrusted::clean_lines;
 
 /// How long after the start to show that OpenRGB or a device is missing.
 pub(crate) const LATE: Duration = Duration::from_secs(60);
 /// How long OpenRGB has to be lost to show that.
 pub(crate) const LOST: Duration = Duration::from_secs(30);
 
-pub(crate) const GONE: &str = "OpenRGB has been gone for 30 seconds, so the lights aren't following \
-                               the load. Check that it's running and its server is on.";
-pub(crate) const BACK: &str = "OpenRGB is back.";
+/// What one notification says. Only the text can quote a device or a file.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub(crate) title: &'static str,
+    pub(crate) text: String,
+}
+
+impl Notice {
+    fn new(title: &'static str, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self { title, text }
+    }
+}
+
+pub(crate) fn gone() -> Notice {
+    let text = "Start or restart its server, and Alien Light will control your lights again.";
+    Notice::new("OpenRGB isn't responding", text)
+}
+
+/// Says that OpenRGB is back, and names the devices that are still `left_out`, if there are any.
+pub(crate) fn back(left_out: &[&str]) -> Notice {
+    let text = if left_out.is_empty() {
+        "Alien Light is controlling your lights again.".to_owned()
+    } else {
+        format!("Alien Light is still waiting for: {}.", left_out.join(", "))
+    };
+    Notice::new("OpenRGB is back", text)
+}
 
 /// Something that's shown once if it goes on for too long.
 pub(crate) struct Overdue {
@@ -49,22 +74,21 @@ impl Overdue {
 
 /// Says what the start is waiting for, which is OpenRGB itself if no device is `missing`. Their
 /// names are on lines of their own.
-pub(crate) fn still_waiting(missing: &str) -> String {
+pub(crate) fn still_waiting(missing: &str) -> Notice {
     if missing.is_empty() {
-        return "Still waiting for OpenRGB. Check that it's running and its server is on."
-            .to_owned();
+        let text = "Alien Light will control your lights once its server is on.";
+        return Notice::new("Waiting for OpenRGB", text);
     }
     let names: Vec<_> = missing.lines().map(str::trim).collect();
-    format!("Still waiting for OpenRGB to find: {}.", names.join(", "))
+    let text = format!("OpenRGB hasn't found: {}.", names.join(", "));
+    Notice::new("Waiting for devices", text)
 }
 
 /// Says why `run` ended. The error keeps its own line breaks. Any other unsafe character in it is
 /// replaced, because it can quote a device or a file.
-pub(crate) fn stopped(error: &anyhow::Error) -> String {
-    let error = error.to_string();
-    let lines = error.lines().filter(|line| !line.trim().is_empty());
-    let lines: Vec<_> = lines.map(clean).collect();
-    format!("Alien Light has stopped. {}", lines.join("\n"))
+pub(crate) fn stopped(error: &anyhow::Error) -> Notice {
+    let text = clean_lines(&error.to_string());
+    Notice::new("Alien Light has stopped", text)
 }
 
 #[cfg(test)]
@@ -85,7 +109,8 @@ mod tests {
 
     #[test]
     fn an_error_keeps_only_its_line_breaks() {
-        let text = stopped(&anyhow::anyhow!("a\u{1b}b\n\nc"));
-        assert_eq!(text, "Alien Light has stopped. a\u{fffd}b\nc");
+        let notice = stopped(&anyhow::anyhow!("a\u{1b}b\n\nc"));
+        assert_eq!(notice.title, "Alien Light has stopped");
+        assert_eq!(notice.text, "a\u{fffd}b\nc");
     }
 }

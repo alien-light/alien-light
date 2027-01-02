@@ -69,7 +69,7 @@ fn refused(server: &FakeServer, arguments: &str) {
     let output = ended(&mut copy(server, arguments));
     let expected = format!(
         "Error: Another copy of Alien Light is already running on port {}. To stop it, press \
-         Ctrl+C where it's running.\n",
+         Ctrl+C where it's running, or run `alien-light autostart off` if it starts at login.\n",
         server.port()
     );
     assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);

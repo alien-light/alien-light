@@ -1,7 +1,7 @@
 [package]
 name = "alien-light"
 version = "0.0.0"
-description = "Makes a PC's lighting follow what the PC is doing"
+description = "Controls a PC's lights through OpenRGB"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

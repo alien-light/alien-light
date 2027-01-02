@@ -123,11 +123,11 @@ fn with_names(quotes: bool, splits: bool) -> Command {
             .filter(|name| quotes || typed.to_str().is_some_and(|typed| name.starts_with(typed)));
         matching.map(Into::into).collect()
     });
-    ["run", "identify"].into_iter().fold(cli(), |cli, name| {
-        cli.mut_subcommand(name, |command| {
-            command.mut_arg("device", |device| device.add(names.clone()))
-        })
-    })
+    let offer = |command: Command| command.mut_arg("device", |device| device.add(names.clone()));
+    cli()
+        .mut_subcommand("run", offer)
+        .mut_subcommand("identify", offer)
+        .mut_subcommand("autostart", |command| command.mut_subcommand("on", offer))
 }
 
 /// The names to offer, each once, or `None` if they can't be read in time or the command line is
@@ -190,6 +190,8 @@ fn typed(splits: bool) -> Option<(u16, BTreeSet<String>)> {
     });
     let matches = cli.try_get_matches_from(words).ok()?;
     let (_, command) = matches.subcommand()?;
+    // `autostart` has commands of its own.
+    let command = command.subcommand().map_or(command, |(_, inner)| inner);
     let given = command.try_get_many::<String>("device").ok()?;
     let given = given.unwrap_or_default().cloned().collect();
     Some((*command.get_one("port")?, given))
