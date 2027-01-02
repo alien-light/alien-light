@@ -88,6 +88,12 @@ It uses the program and the layout from where they are, so run `autostart on` ag
 
 It's a systemd user service, `alien-light.service`, in `~/.config/systemd/user`. It starts and stops with `graphical-session.target`, which most desktops start. If yours doesn't, it won't start at login. It runs as you, so don't use `sudo`. If it crashes, it starts again 5 seconds later, and gives up after 3 crashes in a minute.
 
+On Linux without systemd, have your desktop start this command at login instead:
+
+```sh
+alien-light run --layout pc-layout.toml --wait forever --notify
+```
+
 Alien Light never starts OpenRGB or changes its settings, so set OpenRGB to start at login too. In OpenRGB 1.1, open Settings, then General Settings, and find Start at Login:
 
 1. Turn on Enable Start at Login.

@@ -72,7 +72,9 @@ pub(crate) fn on(arguments: &ArgMatches) -> Result<String> {
     }
     // This doesn't say that it works before it has had time to fail.
     thread::sleep(SETTLED);
-    let service = Service::find().context("Autostart may not be working")?;
+    let Ok(service) = Service::find() else {
+        bail!("The new options are saved. {}", state_now(0));
+    };
     let state = service.state();
     if !service.is_on || service.id == 0 {
         bail!("{state} `alien-light autostart status` shows its last messages.");
@@ -88,7 +90,7 @@ pub(crate) fn on(arguments: &ArgMatches) -> Result<String> {
 pub(crate) fn off() -> Result<String> {
     let service = Service::find()?;
     if service.file.is_none() && service.id == 0 {
-        return Ok("Autostart isn't on, so nothing has changed.\n".to_owned());
+        return Ok("Autostart is already off.\n".to_owned());
     }
     let stopped = systemctl(&["stop", SERVICE]).and_then(|_| {
         if service.file.is_some() {
@@ -139,7 +141,10 @@ impl Service {
             bail!("Run this without `sudo`, because the lights follow your own login.");
         }
         let names = "--property=FragmentPath,MainPID,UnitFileState";
-        let known = systemctl(&["show", names, SERVICE])?;
+        let known = systemctl(&["show", names, SERVICE]).context(
+            "`alien-light autostart` needs systemd to be running for your login, and it didn't \
+             answer. Nothing has changed.",
+        )?;
         let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
         let config = config.filter(|folder| folder.is_absolute());
         let config = config.or_else(|| Some(env::home_dir()?.join(".config")));
@@ -333,10 +338,7 @@ fn ask(name: &str, arguments: &[&str], limit: Duration) -> Result<String> {
     // This lets go of this program's own ends of the pipe, so reading it can end.
     drop(command);
     let mut child = match spawned {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => bail!(
-            "`alien-light autostart` needs systemd, and `{name}` isn't here. Other systems aren't \
-             supported yet."
-        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => bail!("`{name}` isn't here."),
         spawned => spawned.with_context(|| format!("`{name}` couldn't start"))?,
     };
     let (sender, receiver) = mpsc::channel();

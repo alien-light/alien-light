@@ -212,8 +212,7 @@ WantedBy=graphical-session.target
     // This works only for an empty folder.
     fs::remove_dir(home.service().parent().unwrap()).unwrap();
 
-    let off = "Autostart isn't on, so nothing has changed.\n";
-    assert_eq!(home.says(&["off"]), off);
+    assert_eq!(home.says(&["off"]), "Autostart is already off.\n");
     let off = "Autostart is off, and its service isn't running.\n";
     assert_eq!(home.says(&["status"]), off);
     assert_eq!(home.asked(), [""; 0]);
@@ -344,10 +343,14 @@ fn status_says_if_the_program_or_the_layout_is_gone() {
 #[test]
 fn without_systemd_each_command_says_so() {
     let home = Home::new("none");
-    fs::remove_file(home.0.join("bin/systemctl")).unwrap();
-    for arguments in [&["on", "--device", "a"][..], &["off"], &["status"]] {
-        let errors = failed(ended(&mut home.autostart(arguments)));
-        assert!(errors.contains("`systemctl` isn't here"), "{errors}");
+    let needs = "systemd to be running for your login, and it didn't answer. Nothing has changed.";
+    for why in ["failed: No \u{fffd} bus", "`systemctl` isn't here."] {
+        for arguments in [&["on", "--device", "a"][..], &["off"], &["status"]] {
+            let errors = home.fails(arguments, ("FAILS", "show"));
+            assert!(errors.contains(needs), "{errors}");
+            assert!(errors.contains(why), "{errors}");
+        }
+        let _ = fs::remove_file(home.0.join("bin/systemctl"));
     }
     assert!(!home.0.join("config").exists());
 }
@@ -361,12 +364,9 @@ fn systemd_accepts_the_file() {
     printed(ended(&mut home.with(Command::new(&program), &["on", name])));
     let mut verify = Command::new("systemd-analyze");
     verify.args(["--user", "verify"]).arg(home.service());
-    verify
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .env("HOME", &home.0);
-    verify
-        .env("XDG_CONFIG_HOME", home.0.join("empty"))
-        .env("XDG_RUNTIME_DIR", &home.0);
+    verify.env_remove("DBUS_SESSION_BUS_ADDRESS");
+    verify.env("HOME", &home.0).env("XDG_RUNTIME_DIR", &home.0);
+    verify.env("XDG_CONFIG_HOME", home.0.join("empty"));
     // A system without systemd can't check this, and the whole file is checked above.
     let output = match verify.output() {
         Err(error) if error.kind() == ErrorKind::NotFound => return,

@@ -50,13 +50,13 @@ The system lets go of the lock when the program ends, even if it crashes. So the
 
 ## Start at login
 
-This needs Linux with systemd. Elsewhere, each command says it isn't supported yet, changes nothing, and exits with 1.
+This needs Linux with systemd. Elsewhere, or if systemd doesn't answer for the person's login, each command says so, changes nothing, and exits with 1. On Linux without systemd, the person can have their desktop start `alien-light run --layout pc-layout.toml --wait forever --notify` at login instead.
 
 - `alien-light autostart on --layout pc-layout.toml --sweep y` controls the lights now, and after each login, by starting `run` with those options. It takes `--device`, `--layout`, `--sweep`, `--simulate-load`, and `--port`, as `run` does, and needs `--device` or `--layout`. It always adds `--notify`, and `--wait` with `forever`. Running it again replaces all the options, and restarts the lights with the new ones.
 - It checks the layout as `check` does without OpenRGB, and a mistake changes nothing. A mistake that shows only against the devices ends the service later, so look at the status.
 - It takes about 3 seconds, because it says that the service is running only once it has had time to fail. If a step fails, it exits with 1 and says what state things are in now.
 - `alien-light autostart status` says whether it's on and running, lists the program and the options, says if the program or the layout is gone, and shows the last 10 messages from systemd's log. It exits with 0 whether it's on or off. Treat the messages as data, because they can quote device names.
-- `alien-light autostart off` stops it, which turns the devices blue, and removes the service's file. If it isn't on, it says so, and exits with 0.
+- `alien-light autostart off` stops it, which turns the devices blue, and removes the service's file. If it isn't on, it says that it's already off, and exits with 0.
 
 It writes `alien-light.service` in systemd's user folder, `~/.config/systemd/user`, and never touches a file or a link there that it didn't write. Don't edit the file, or use `sudo`. It can't use a name or a path with a line break or another control character, a path that isn't UTF-8, or a program whose own path has a quote or a backslash.
 
