@@ -84,7 +84,7 @@ alien-light autostart off
 
 It uses the program and the layout from where they are, so run `autostart on` again if you move either one. An edit to the layout counts from the next start. To stop the lights only until your next login, run `systemctl --user stop alien-light`.
 
-It's a systemd user service, `alien-light.service`, in `~/.config/systemd/user`. It starts and stops with `graphical-session.target`, which most desktops start. If yours doesn't, it won't start at login, and `autostart on` says that it may not. Then run `alien-light autostart off`, and use the command below instead. It runs as you, so don't use `sudo`. If it crashes, it starts again 5 seconds later, and gives up after 3 crashes in a minute.
+It's a systemd user service, `alien-light.service`, in `~/.config/systemd/user`, or in `systemd/user` in the folder that `XDG_CONFIG_HOME` names, if that's set to a full path. systemd has to see the same value, or it won't find the service. It starts and stops with `graphical-session.target`, which most desktops start. If yours doesn't, it won't start at login, and `autostart on` says that it may not. Then run `alien-light autostart off`, and use the command below instead. It runs as you, so don't use `sudo`. If it crashes, it starts again 5 seconds later, and gives up after 3 crashes in a minute.
 
 On Linux without systemd, or with a desktop that doesn't start that target, have your desktop start this command at login instead. Use your layout's full path, because the desktop can start it in another folder:
 
