@@ -1574,8 +1574,8 @@ mod tests {
         assert_eq!(stage.notified, []);
     }
 
-    const GONE: &str = "OpenRGB isn't responding: Start its server, and Alien Light will control \
-                        your lights again.";
+    const GONE: &str = "OpenRGB isn't responding: Start or restart its server, and Alien Light \
+                        will control your lights again.";
     const BACK: &str = "OpenRGB is back: Alien Light is controlling your lights again.";
 
     #[test]

@@ -25,7 +25,7 @@ impl Notice {
 }
 
 pub(crate) fn gone() -> Notice {
-    let text = "Start its server, and Alien Light will control your lights again.";
+    let text = "Start or restart its server, and Alien Light will control your lights again.";
     Notice::new("OpenRGB isn't responding", text)
 }
 
