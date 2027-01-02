@@ -9,7 +9,7 @@ It's in early development, and there's no release yet, but you can [build it and
 You need:
 
 - [OpenRGB](https://openrgb.org) 1.0 or later, running on the same PC. On its SDK Server tab, choose Start Server.
-- [Rust](https://rustup.rs) and Git, to build it.
+- [Rust](https://rustup.rs) 1.101 or later, and Git, to build it.
 - An NVIDIA GPU, only if you want the GPU's load to count.
 
 Build and install it with one command, from any folder:
