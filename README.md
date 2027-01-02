@@ -12,12 +12,10 @@ You need:
 - [Rust](https://rustup.rs) and Git, to build it.
 - An NVIDIA GPU, only if you want the GPU's load to count.
 
-Build and install it from source:
+Build and install it with one command, from any folder:
 
 ```sh
-git clone https://github.com/alien-light/alien-light.git
-cd alien-light
-cargo install --locked --path crates/alien-light
+cargo install --locked --git https://github.com/alien-light/alien-light alien-light
 ```
 
 Then run these in order. Only `alien-light run` without `--dry-run`, and `identify`, change a device:

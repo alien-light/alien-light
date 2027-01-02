@@ -26,6 +26,6 @@ Tab can complete `alien-light` commands, their options, and the names of your de
   $env:ALIEN_LIGHT_COMPLETE = "powershell"; alien-light | Out-String | Invoke-Expression; Remove-Item Env:ALIEN_LIGHT_COMPLETE
   ```
 
-Then open a new terminal. If you have [just](https://just.systems), `just install-completions` does this for fish and bash, and prints the line for the others.
+Then open a new terminal. If you have [just](https://just.systems) and a clone of [the repository](https://github.com/alien-light/alien-light), `just install-completions` in the clone does this for fish and bash, and prints the line for the others.
 
 Device names come from OpenRGB, so it has to be running. If you use another port, type `--port` before `--device`. In bash and PowerShell, Tab offers only names made of plain letters, digits, `-`, `_`, and `.`, because those shells wouldn't quote the rest. So a name with a space isn't offered there.
